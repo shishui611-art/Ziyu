@@ -61,6 +61,6 @@ fi
 [ -f "$source_file" ] || fail_json "找不到字体族对应的真实文件"
 
 export PYTHONHOME="$PYROOT"
-export PYTHONPATH="$PYROOT/lib/python3.14:$PYROOT/lib/python3.14/site-packages"
+export PYTHONPATH="$MODDIR/common:$PYROOT/lib/python3.14:$PYROOT/lib/python3.14/site-packages"
 export LD_LIBRARY_PATH="$PYROOT/lib:$PYROOT/lib/python3.14/lib-dynload${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec "$PYBIN" "$ANALYZER" "$source_file"

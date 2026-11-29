@@ -88,6 +88,10 @@ _ziyu_overlay_prepare_ext4_layer() {
     _loel_entries=$(find "$_loel_source" 2>/dev/null | wc -l | tr -d '[:space:]')
     case "$_loel_kb:$_loel_entries" in *[!0-9:]*|:*|*:) return 1 ;; esac
     _loel_size_kb=$((_loel_kb + _loel_kb / 5 + 16384))
+    # Align image size to 4 KiB blocks so -b 4096 ext4 and 4K-sector kernels
+    # never see a half-block tail on loop devices.
+    _loel_rem=$((_loel_size_kb % 4))
+    [ "$_loel_rem" -eq 0 ] || _loel_size_kb=$((_loel_size_kb + 4 - _loel_rem))
     _loel_free_kb=$(df -k "$_loel_work" 2>/dev/null | awk 'END {print $4}')
     case "$_loel_free_kb" in ''|*[!0-9]*) return 1 ;; esac
     [ "$_loel_free_kb" -ge "$((_loel_size_kb + 32768))" ] || {
@@ -100,8 +104,8 @@ _ziyu_overlay_prepare_ext4_layer() {
     [ -f "$_loel_image" ] && [ ! -L "$_loel_image" ] || return 1
     _ziyu_mount_observe overlay-layer-format "$_ZIYU_OVERLAY_FORMATTER" -q -t ext4 -b 4096 -I 256 \
         -m 0 -N "$((_loel_entries + 128))" -O ^has_journal,^casefold \
-        -d "$_loel_source" "$_loel_image" || return 1
-    _ziyu_overlay_mount_image "$_loel_image" "$_loel_layer" || return 1
+        -d "$_loel_source" "$_loel_image" || { rm -f "$_loel_image" 2>/dev/null || true; return 1; }
+    _ziyu_overlay_mount_image "$_loel_image" "$_loel_layer" || { rm -f "$_loel_image" 2>/dev/null || true; return 1; }
     printf '%s\n' "$_loel_layer" >> "$_lsme_mount_list" || {
         _ziyu_mount_observe overlay-layer-journal-cleanup _ziyu_umount_cmd "$_loel_layer"
         return 1

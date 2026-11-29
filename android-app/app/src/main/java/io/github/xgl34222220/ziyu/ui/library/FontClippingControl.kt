@@ -92,6 +92,10 @@ internal fun FontClippingControl(font: FontItem, busy: Boolean) {
             "保留连续字重调整。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (font.color) ZiyuText(
+            "彩色字体应用时会自动跳过防裁切，以保留彩色字形。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         if (message.isNotBlank()) ZiyuText(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         if (failure.isNotBlank()) {
             ZiyuText(failure, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)

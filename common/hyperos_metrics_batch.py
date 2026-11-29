@@ -29,6 +29,11 @@ from font_config_overlay import is_safe_family
 from font_metrics_io import FontMetricsIO
 from font_digest_cache import file_identity
 
+try:
+    import font_color_compat as _color_compat
+except ImportError:
+    _color_compat = None
+
 PARTS = ("system", "system_ext", "product", "mi_ext", "vendor", "odm", "oem",
          "my_product", "hw_product", "cust")
 
@@ -149,7 +154,7 @@ def compact_routed_source(source: Path, output: Path, routing: frozenset[int],
         # silently corrupt decorative glyphs. Keep this donor intact instead.
         # write_metrics still prunes ONLY its routed cmap and preserves glyph IDs,
         # SVG documents and outlines. This path trades size for fidelity.
-        if 'SVG ' in font:
+        if any(tag in font for tag in ('SVG ', 'CBDT', 'CBLC', 'sbix')):
             return source, 0
         removed = remove_cjk_mappings(font, routing, stock_punctuation)
         if not removed:
@@ -264,18 +269,20 @@ def write_metrics(source: Path, output: Path, contract: tuple,
         # MVAR can restore source line metrics at non-default variable weights.
         if 'MVAR' in font:
             del font['MVAR']
+        cmap_repair = _color_compat.repair_cmap_aliases(font) if _color_compat is not None else {'repaired': 0}
+        cmap_repaired = int(cmap_repair.get('repaired', 0))
         removed = (remove_cjk_mappings(font, cjk_fallback_codepoints, stock_cjk_punctuation)
                    if cjk_fallback_codepoints else 0)
         # cmap glyph-name resolution can lazily load CFF to learn the glyph
         # order. Discard only those unmodified decoded tables so save copies
         # their original reader bytes instead of reserializing the outlines.
-        for tag in ('glyf', 'CFF ', 'CFF2', 'gvar'):
+        for tag in ('glyf', 'CFF ', 'CFF2', 'gvar', 'COLR', 'CPAL', 'SVG '):
             font.tables.pop(tag, None)
         if metrics_io is None:
             font.save(output, reorderTables=False)
         else:
             changed = ['head', 'hhea', 'OS/2']
-            if removed:
+            if removed or cmap_repaired:
                 changed.append('cmap')
             metrics_io.save(font, output, identity, changed)
             if not cjk_fallback_codepoints:
@@ -283,6 +290,7 @@ def write_metrics(source: Path, output: Path, contract: tuple,
         if (file_identity(os.fstat(stream.fileno())) != identity
                 or file_identity(source.stat()) != identity):
             raise ValueError('源字体在度量处理过程中发生变化')
+        color_preserved = bool(_color_compat.is_color_font(font)) if _color_compat is not None else ('SVG ' in font)
         report = {'sourceUpem': upem, 'sourceHead': list(source_frame),
                   'outputHead': [int(head.yMin), int(head.yMax)],
                   'layoutBoundsSource': ('stock-line-descent' if bottom_correction else
@@ -291,6 +299,8 @@ def write_metrics(source: Path, output: Path, contract: tuple,
                   'bitmapBaselineReason': bottom_reason,
                   'layoutBoundsDifferFromSource': source_frame != (head.yMin, head.yMax),
                   'removedCjkMappings': removed,
+                  'cmapAliasesRepaired': cmap_repaired,
+                  'colorPreserved': color_preserved,
                   'svgPreserved': 'SVG ' in font}
     os.chmod(output, 0o644)
     return report
@@ -384,6 +394,8 @@ def _staged_cjk_fallback(data: dict, jobs: list, stage: Path) -> frozenset[int]:
         options = {'fontNumber': face} if face >= 0 else {}
         with TTFont(source, lazy=True, recalcBBoxes=False, **options) as font:
             source_points = preferred_unicode_codepoints(font)
+            if _color_compat is not None:
+                source_points |= set(_color_compat.missing_radical_aliases(font.getBestCmap() or {}).keys())
             if any(is_han(cp) for cp in source_points):
                 points.update(cp for cp in source_points if is_cjk_routing_codepoint(cp))
     return frozenset(points)
@@ -549,6 +561,8 @@ def build(module: Path, stage: Path, names: list[str]) -> dict:
                                 'targetDiscovery': 'inventory' if logical in trusted else 'physical-policy'})
         for output, dest in prepared:
             link_copy(output, dest)
+        if _color_compat is not None:
+            _color_compat.repair_staged_aliases(stage)
         record_preserved(stage, ['/' + alias.relative_to(stage).as_posix()
                                  for alias in excluded_aliases])
         for alias in preserved_aliases + excluded_aliases:

@@ -85,8 +85,9 @@ def _publish(source, library, name, request, family, manifest,
                 os.replace(temp, manifest)
             finally:
                 temp.unlink(missing_ok=True)
+            preview_file = next((p for p in expected if p.name.endswith("-Regular.ttf")), expected[0])
             return {"id": family, "name": saved.get("name", name), "reused": True,
-                    "previewSource": str(expected[0]), "result": "prepared"}
+                    "previewSource": str(preview_file), "result": "prepared"}
         raise ValueError("之前保存的组合文件不完整，请先删除该条目再重新生成")
     candidates = ([source] if source.is_file() else sorted(
         p for p in source.iterdir() if p.is_file() and p.suffix.lower() in (".ttf", ".otf", ".font")))
@@ -104,11 +105,15 @@ def _publish(source, library, name, request, family, manifest,
     published = []
     try:
         names = []
-        for weight, path in chosen.items():
+        weight_to_name = {}
+        for weight, path in sorted(chosen.items()):
             role = ROLES.get(weight, "Regular") if len(chosen) > 1 else "Regular"
             filename = f"{family}-{role}.ttf"
             shutil.copyfile(path, stage / filename)
             names.append(filename)
+            weight_to_name[weight] = filename
+        preview_weight = min(weight_to_name.keys(), key=lambda w: (abs(w - 400), w))
+        preview_name = weight_to_name[preview_weight]
         (stage / manifest.name).write_text(
             f"name={name}\nsupports_cjk=true\ncombination=true\nrequest={request}\n"
             f"cjk_source_name={source_label(cjk_name)}\nlatin_source_name={source_label(latin_name)}\n"
@@ -126,7 +131,7 @@ def _publish(source, library, name, request, family, manifest,
         check_cancelled()
         os.replace(stage / manifest.name, manifest)
         return {"id": family, "name": name, "reused": False,
-                "previewSource": str(library / names[0]), "result": "prepared"}
+                "previewSource": str(library / preview_name), "result": "prepared"}
     except Exception:
         for target in published:
             target.unlink(missing_ok=True)

@@ -32,29 +32,29 @@ from fontTools.ttLib import TTCollection, TTFont
 from composite_layout import (LayoutProbes, _role_transform, clear_imported_metric_variations,
                               enclose_imported_bounds, manual_tune)
 
-LATIN_CODEPOINTS = (
-    set(range(0x0020, 0x0030))
-    | set(range(0x003A, 0x007F))
-    | set(range(0x00A0, 0x0250))
-    | set(range(0x0300, 0x0370))
-    | set(range(0x1E00, 0x1F00))
-    | set(range(0x2000, 0x2070))
-    | set(range(0x20A0, 0x20D0))
-    | set(range(0x2100, 0x2150))
-    | set(range(0xFB00, 0xFB07))
-)
-DIGIT_CODEPOINTS = (
-    set(range(0x0030, 0x003A))
-    | set(range(0xFF10, 0xFF1A))
-    | {0x00B2, 0x00B3, 0x00B9}
-    | set(range(0x2070, 0x207A))
-    | set(range(0x2080, 0x208A))
-)
-LATIN_CODEPOINTS -= DIGIT_CODEPOINTS
+_parent_common = str(Path(__file__).resolve().parents[1])
+if _parent_common not in sys.path:
+    sys.path.append(_parent_common)
 
-CJK_PROBES = tuple(map(ord, "中文字体系统默认洛书汉字国一的。"))
-LATIN_PROBES = tuple(map(ord, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"))
-DIGIT_PROBES = tuple(map(ord, "0123456789"))
+from composite_charset import (
+    CJK_PROBES,
+    DIGIT_CODEPOINTS,
+    DIGIT_PROBES,
+    LATIN_CODEPOINTS,
+    LATIN_PROBES,
+    SUPPLEMENTAL_DIGIT_SYMBOLS,
+    SUPPLEMENTAL_LATIN_SYMBOLS,
+    apply_role_glyphs,
+    prune_empty_cmap_entries,
+    score_face_for_role,
+)
+from font_space_compat import ensure_space_glyphs
+
+try:
+    import font_color_compat as _color_compat
+except ImportError:
+    _color_compat = None
+
 REQUIRED_LATIN = set(LATIN_PROBES)
 REQUIRED_DIGITS = set(DIGIT_PROBES)
 
@@ -99,12 +99,8 @@ def _font_weight(font: TTFont) -> int:
         return 400
 
 
-def _score_face(font: TTFont, role: str, target_weight: int) -> tuple[int, int]:
-    from font_face_weight import weight_distance
-    cmap = font.getBestCmap() or {}
-    probes = CJK_PROBES if role == "cjk" else LATIN_PROBES if role == "latin" else DIGIT_PROBES
-    hits = sum(1 for cp in probes if cp in cmap)
-    return (hits, -weight_distance(font, target_weight))
+def _score_face(font: TTFont, role: str, target_weight: int) -> tuple[int, int, int, int, int]:
+    return score_face_for_role(font, role, target_weight)
 
 
 def _pick_face(path: Path, role: str, target_weight: int, requested: int | None) -> int:
@@ -217,71 +213,92 @@ def _replace_cff(base: TTFont, src: TTFont, src_glyph_set, base_name: str, src_n
     enclose_imported_bounds(base, char_string.calcBounds(top.CharStrings))
 
 
-def _replace_codepoints(base: TTFont, src: TTFont, codepoints: Iterable[int], role: str, location: dict[str, float] | None = None, required: set[int] | None = None, transform: tuple[float, float] | None = None, tune: tuple[int, int] = (0, 0)) -> tuple[int, list[int]]:
-    required = required or set()
-    base_cmap = base.getBestCmap() or {}
-    src_cmap = src.getBestCmap() or {}
-    src_glyph_set = src.getGlyphSet(location=location) if location else src.getGlyphSet()
-    base_kind = _outline_kind(base)
-    scale, y_shift = transform or _role_transform(base, src, src_glyph_set, role, tune)
-    replaced = 0
-    missing: list[int] = []
-    already: set[str] = set()
-    imported = {}
-    for cp in sorted(codepoints):
-        base_name = base_cmap.get(cp)
-        src_name = src_cmap.get(cp)
-        if not base_name or not src_name:
-            if cp in required:
-                raise CompositeError(f"源字体或中文基底缺少必要字符 U+{cp:04X}")
-            missing.append(cp)
-            continue
-        key = f"{base_name}:{src_name}"
-        if key in already:
-            continue
-        already.add(key)
-        try:
-            advance, lsb = src["hmtx"].metrics[src_name]
-            variable_width = getattr(src_glyph_set[src_name], "width", None)
-            if isinstance(variable_width, (int, float)):
-                advance = variable_width
-        except (KeyError, TypeError):
-            missing.append(cp)
-            continue
-        advance = int(round(float(advance) * scale))
-        lsb = int(round(float(lsb) * scale))
-        try:
-            if base_kind == "glyf":
-                _replace_glyf(base, src, src_glyph_set, base_name, src_name, scale, y_shift)
-            else:
-                _replace_cff(base, src, src_glyph_set, base_name, src_name, scale, y_shift, advance)
-        except Exception as exc:
-            if cp in required:
-                raise CompositeError(f"必要字符 U+{cp:04X} 的字形转换失败：{exc}") from exc
-            missing.append(cp)
-            continue
-        base["hmtx"].metrics[base_name] = (advance, lsb)
-        clear_imported_metric_variations(base, base_name)
-        imported[base_name] = src_name
-        replaced += 1
-    if role == "latin":
-        ligatures, ligature_glyphs, metrics = plan_latin_ligatures(
-            base, src, imported, src_glyph_set)
-        for base_name, src_name in ligatures.items():
-            advance, lsb = metrics[src_name]
-            advance = round(ligature_glyphs[src_name].width * scale)
-            if base_kind == "glyf":
-                _replace_glyf(base, src, ligature_glyphs, base_name, src_name, scale, y_shift)
-            else:
-                _replace_cff(base, src, ligature_glyphs, base_name, src_name, scale, y_shift, advance)
-            base["hmtx"].metrics[base_name] = (advance, round(lsb * scale))
-            clear_imported_metric_variations(base, base_name)
-            replaced += 1
-    return replaced, missing
+def _replace_codepoints(
+    base: TTFont,
+    src: TTFont,
+    codepoints: Iterable[int],
+    role: str,
+    location: dict[str, float] | None = None,
+    required: set[int] | None = None,
+    transform: tuple[float, float] | None = None,
+    tune: tuple[int, int] = (0, 0),
+    *,
+    fill_only: bool = False,
+    allow_ligatures: bool = True,
+    return_stats: bool = False,
+):
+    count, missing, stats = apply_role_glyphs(
+        base,
+        src,
+        codepoints,
+        role,
+        location=location,
+        required=required,
+        transform=transform,
+        tune=tune,
+        outline_kind_fn=_outline_kind,
+        role_transform_fn=_role_transform,
+        replace_glyf_fn=_replace_glyf,
+        replace_cff_fn=_replace_cff,
+        clear_variations_fn=clear_imported_metric_variations,
+        plan_ligatures_fn=plan_latin_ligatures,
+        color_compat=_color_compat,
+        error_cls=CompositeError,
+        fill_only=fill_only,
+        allow_ligatures=allow_ligatures,
+    )
+    if return_stats:
+        return count, missing, stats
+    return count, missing
 
 
-def _set_names(font: TTFont) -> None:
-    replacements = {1: "Ziyu Composite", 4: "Ziyu Composite", 6: "ZiyuComposite"}
+_WEIGHT_ROLES = {
+    100: "Thin",
+    200: "ExtraLight",
+    300: "Light",
+    400: "Regular",
+    500: "Medium",
+    600: "SemiBold",
+    700: "Bold",
+    800: "ExtraBold",
+    900: "Black",
+}
+
+
+def _apply_weight_class(font: TTFont, weight_class: int | None) -> None:
+    if weight_class is None:
+        return
+    clamped = max(1, min(1000, int(weight_class)))
+    if "OS/2" in font:
+        os2 = font["OS/2"]
+        os2.usWeightClass = clamped
+        fs = int(getattr(os2, "fsSelection", 0))
+        if clamped >= 700:
+            fs = (fs | 0x20) & ~0x40
+        else:
+            fs &= ~0x20
+            if clamped == 400 and not (fs & 0x01):
+                fs |= 0x40
+            else:
+                fs &= ~0x40
+        os2.fsSelection = fs
+    if "head" in font:
+        mac = int(getattr(font["head"], "macStyle", 0))
+        if clamped >= 700:
+            mac |= 0x01
+        else:
+            mac &= ~0x01
+        font["head"].macStyle = mac
+
+
+def _set_names(font: TTFont, weight_class: int | None = None) -> None:
+    if weight_class is not None:
+        role = _WEIGHT_ROLES.get(int(weight_class), "Regular")
+        full = "Ziyu Composite" if role == "Regular" else f"Ziyu Composite {role}"
+        ps = f"ZiyuComposite-{role}"
+        replacements = {1: "Ziyu Composite", 2: role, 4: full, 6: ps, 16: "Ziyu Composite", 17: role}
+    else:
+        replacements = {1: "Ziyu Composite", 4: "Ziyu Composite", 6: "ZiyuComposite"}
     if "name" not in font:
         return
     for record in font["name"].names:
@@ -333,6 +350,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     latin = digit = None
     latin_face = digit_face = -1
     try:
+        if _color_compat is not None:
+            _color_compat.repair_cmap_aliases(base)
         base_probes = LayoutProbes(base)
         if not all(cp in base_probes.cmap for cp in (ord("中"), ord("A"), ord("1"))):
             raise CompositeError("中文基础字体必须同时包含中文、英文字母和数字，才能安全生成完整复合字体")
@@ -352,21 +371,35 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             del digit_glyph_set
         # All measurements describe the original base; release before mutation.
         del latin_glyph_set, base_probes
-        latin_replaced, latin_missing = _replace_codepoints(
-            base, latin, LATIN_CODEPOINTS, "latin", latin_location, REQUIRED_LATIN, latin_transform, tune)
+        latin_replaced, latin_missing, latin_stats = _replace_codepoints(
+            base, latin, LATIN_CODEPOINTS, "latin", latin_location, REQUIRED_LATIN, latin_transform, tune,
+            return_stats=True)
+        latin_sup_filled, _latin_sup_missing, latin_sup_stats = _replace_codepoints(
+            base, latin, SUPPLEMENTAL_LATIN_SYMBOLS - SUPPLEMENTAL_DIGIT_SYMBOLS, "latin",
+            latin_location, None, latin_transform, tune,
+            fill_only=True, allow_ligatures=False, return_stats=True)
         latin.close(); latin = None; gc.collect()
         _progress(args.progress, "digit", "正在导入数字字形", 52)
-        digit_replaced, digit_missing = _replace_codepoints(
-            base, digit, DIGIT_CODEPOINTS, "digit", digit_location, REQUIRED_DIGITS, digit_transform, tune)
+        digit_replaced, digit_missing, digit_stats = _replace_codepoints(
+            base, digit, DIGIT_CODEPOINTS, "digit", digit_location, REQUIRED_DIGITS, digit_transform, tune,
+            return_stats=True)
+        digit_sup_filled, _digit_sup_missing, digit_sup_stats = _replace_codepoints(
+            base, digit, SUPPLEMENTAL_DIGIT_SYMBOLS | SUPPLEMENTAL_LATIN_SYMBOLS, "digit",
+            digit_location, None, digit_transform, tune,
+            fill_only=True, allow_ligatures=False, return_stats=True)
         digit.close(); digit = None; gc.collect()
         if latin_replaced < 52:
             raise CompositeError(f"英文替换数量异常（仅 {latin_replaced} 个）")
         if digit_replaced < 10:
             raise CompositeError(f"数字替换数量异常（仅 {digit_replaced} 个）")
+        empty_cmap_pruned = prune_empty_cmap_entries(base)
+        space_compatibility = ensure_space_glyphs(base)
         for tag in ("DSIG", "LTSH", "hdmx", "VDMX"):
             if tag in base:
                 del base[tag]
-        _set_names(base)
+        set_weight_class = getattr(args, "set_weight_class", None)
+        _apply_weight_class(base, set_weight_class)
+        _set_names(base, set_weight_class)
         _progress(args.progress, "save", "正在写入完整复合字体", 68)
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(prefix=output.name + ".", suffix=".tmp", dir=output.parent, delete=False) as temp:
@@ -380,6 +413,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             _progress(args.progress, "done", "完整复合字体已生成", 100)
         finally:
             temp_path.unlink(missing_ok=True)
+        all_stats = (latin_stats, latin_sup_stats, digit_stats, digit_sup_stats)
         result = {
             "status": "ok",
             "output": str(output),
@@ -387,6 +421,13 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             "size": output.stat().st_size,
             "faces": {"cjk": cjk_face, "latin": latin_face, "digit": digit_face},
             "replaced": {"latin": latin_replaced, "digit": digit_replaced},
+            "added": {"latin": latin_stats["added"], "digit": digit_stats["added"]},
+            "symbolsFilled": {"latin": latin_sup_filled, "digit": digit_sup_filled},
+            "skippedEmptyDonor": sum(item["skippedEmptyDonor"] for item in all_stats),
+            "aliasesIsolated": sum(item["aliasesIsolated"] for item in all_stats),
+            "dependenciesProtected": sum(item["dependenciesProtected"] for item in all_stats),
+            "emptyCmapPruned": empty_cmap_pruned,
+            "spaceCompatibility": space_compatibility,
             "missingCounts": {"latin": len(latin_missing), "digit": len(digit_missing)},
             "validation": validation,
         }
@@ -406,6 +447,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--digit", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--weight", type=int, default=400)
+    parser.add_argument("--set-weight-class", type=int)
     parser.add_argument("--cjk-face", type=int)
     parser.add_argument("--latin-face", type=int)
     parser.add_argument("--digit-face", type=int)

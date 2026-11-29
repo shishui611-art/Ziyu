@@ -46,6 +46,23 @@ mix_python() {
         "$_mp_root/bin/ziyu-python" "$@"
 }
 
+mix_sanitize_target_weights() {
+    _mstw_raw=$(printf '%s' "${1:-}" | tr ',; ' '\n\n\n')
+    _mstw_list=''
+    _mstw_count=0
+    for _mstw_w in 100 200 300 400 500 600 700 800 900; do
+        if printf '%s\n' "$_mstw_raw" | grep -Fxq "$_mstw_w"; then
+            _mstw_list="${_mstw_list:+$_mstw_list,}$_mstw_w"
+            _mstw_count=$((_mstw_count + 1))
+        fi
+    done
+    [ "$_mstw_count" -ge 2 ] && printf '%s\n' "$_mstw_list" || printf '\n'
+}
+
+mix_clamp_weight_offset() {
+    composite_tune_clamp "${1:-0}" 200
+}
+
 publish_named_mix() (
     _pnm_name=$(read_value "$MIX_STAGE_STATE" mixName)
     [ -n "$_pnm_name" ] || _pnm_name=组合字体
@@ -53,7 +70,16 @@ publish_named_mix() (
     _pnm_public=$(read_value "$MIX_STAGE_STATE" publicRoot)
     [ -n "$_pnm_public" ] || _pnm_public=${ZIYU_PUBLIC_DIR:-/sdcard/ziyu}
     _pnm_source="$MIX_STAGE/mix-composite.ttf"
-    [ -s "$_pnm_source" ] || return 1
+    if [ -d "$MIX_STAGE/weights" ] && find "$MIX_STAGE/weights" -maxdepth 1 -type f -name '*.ttf' -print -quit 2>/dev/null | grep -q .; then
+        _pnm_source="$MIX_STAGE/weights"
+    fi
+    if [ -d "$_pnm_source" ]; then
+        :
+    elif [ -s "$_pnm_source" ]; then
+        :
+    else
+        return 1
+    fi
     _pnm_result=$(mix_python "$REALMOD/common/mix_library.py" --source "$_pnm_source" \
         --library "$_pnm_public/fonts" --name "$_pnm_name" --request "$_pnm_request" \
         --cjk-name "$(read_value "$MIX_STAGE_STATE" cjkName)" \
@@ -94,13 +120,17 @@ mix_config_json_fast() {
     [ -n "$_digit_axes" ] || _digit_axes="wght=$_digit_weight"
     _latin_size=$(composite_tune_clamp "$(read_value "$_source" latinSize)" 15)
     _latin_offset=$(composite_tune_clamp "$(read_value "$_source" latinOffset)" 10)
+    _target_weights=$(mix_sanitize_target_weights "$(read_value "$_source" targetWeights)")
+    _latin_w_offset=$(mix_clamp_weight_offset "$(read_value "$_source" latinWeightOffset)")
+    _digit_w_offset=$(mix_clamp_weight_offset "$(read_value "$_source" digitWeightOffset)")
     _enabled=false
     [ "$(head -n1 "$ACTIVE_CONF" 2>/dev/null | tr -d '\r\n')" = mix ] && _enabled=true
-    printf '{"status":"ok","data":{"enabled":%s,"cjk":"%s","latin":"%s","digit":"%s","cjkWeight":%s,"latinWeight":%s,"digitWeight":%s,"cjkAxes":"%s","latinAxes":"%s","digitAxes":"%s","manualTuneSupported":true,"latinSize":%s,"latinOffset":%s}}\n' \
+    printf '{"status":"ok","data":{"enabled":%s,"cjk":"%s","latin":"%s","digit":"%s","cjkWeight":%s,"latinWeight":%s,"digitWeight":%s,"cjkAxes":"%s","latinAxes":"%s","digitAxes":"%s","manualTuneSupported":true,"latinSize":%s,"latinOffset":%s,"multiWeightSupported":true,"targetWeights":"%s","latinWeightOffset":%s,"digitWeightOffset":%s}}\n' \
         "$_enabled" "$(json_escape_router "$_cjk")" "$(json_escape_router "$_latin")" "$(json_escape_router "$_digit")" \
         "$_cjk_weight" "$_latin_weight" "$_digit_weight" \
         "$(json_escape_router "$_cjk_axes")" "$(json_escape_router "$_latin_axes")" "$(json_escape_router "$_digit_axes")" \
-        "$_latin_size" "$_latin_offset"
+        "$_latin_size" "$_latin_offset" \
+        "$(json_escape_router "$_target_weights")" "$_latin_w_offset" "$_digit_w_offset"
 }
 
 # Reconcile only the detached axes controller used by the App. Its PID sidecars
@@ -225,14 +255,20 @@ mix_status_json_fast() {
     _cjk_axes=$(read_value "$_task_file" cjkAxes); [ -n "$_cjk_axes" ] || _cjk_axes=wght=400
     _latin_axes=$(read_value "$_task_file" latinAxes); [ -n "$_latin_axes" ] || _latin_axes=wght=400
     _digit_axes=$(read_value "$_task_file" digitAxes); [ -n "$_digit_axes" ] || _digit_axes=wght=400
-    printf '{"status":"ok","data":{"task":"%s","state":"%s","message":"%s","cjk":"%s","latin":"%s","digit":"%s","cjkWeight":%s,"latinWeight":%s,"digitWeight":%s,"cjkAxes":"%s","latinAxes":"%s","digitAxes":"%s","result":"%s","generatedFontId":"%s","generatedFontName":"%s","previewSource":"%s","rebootRequired":false,"timeout":720,"progress":{"message":"%s","percent":%s}}}\n' \
+    _target_weights=$(mix_sanitize_target_weights "$(read_value "$_task_file" targetWeights)")
+    _latin_w_offset=$(mix_clamp_weight_offset "$(read_value "$_task_file" latinWeightOffset)")
+    _digit_w_offset=$(mix_clamp_weight_offset "$(read_value "$_task_file" digitWeightOffset)")
+    _timeout=720
+    [ -z "$_target_weights" ] || _timeout=1800
+    printf '{"status":"ok","data":{"task":"%s","state":"%s","message":"%s","cjk":"%s","latin":"%s","digit":"%s","cjkWeight":%s,"latinWeight":%s,"digitWeight":%s,"cjkAxes":"%s","latinAxes":"%s","digitAxes":"%s","targetWeights":"%s","latinWeightOffset":%s,"digitWeightOffset":%s,"result":"%s","generatedFontId":"%s","generatedFontName":"%s","previewSource":"%s","rebootRequired":false,"timeout":%s,"progress":{"message":"%s","percent":%s}}}\n' \
         "$(json_escape_router "$_task")" "$(json_escape_router "$_state")" "$(json_escape_router "$_message")" \
         "$(json_escape_router "$_cjk")" "$(json_escape_router "$_latin")" "$(json_escape_router "$_digit")" \
         "$(mix_axis_weight "$_cjk_axes")" "$(mix_axis_weight "$_latin_axes")" "$(mix_axis_weight "$_digit_axes")" \
         "$(json_escape_router "$_cjk_axes")" "$(json_escape_router "$_latin_axes")" "$(json_escape_router "$_digit_axes")" \
+        "$(json_escape_router "$_target_weights")" "$_latin_w_offset" "$_digit_w_offset" \
         "$(json_escape_router "$_result")" "$(json_escape_router "$_generated_id")" \
         "$(json_escape_router "$_generated_name")" "$(json_escape_router "$_preview_source")" \
-        "$(json_escape_router "$_message")" "$_percent"
+        "$_timeout" "$(json_escape_router "$_message")" "$_percent"
 }
 
 force_link() {
@@ -322,6 +358,10 @@ prepare_mix_stage() {
         printf 'cjkName=%s\nlatinName=%s\ndigitName=%s\n' "${8:-}" "${9:-}" "${10:-}"
         printf 'latinSize=%s\nlatinOffset=%s\n' \
             "$(composite_tune_clamp "${11:-0}" 15)" "$(composite_tune_clamp "${12:-0}" 10)"
+        printf 'targetWeights=%s\nlatinWeightOffset=%s\ndigitWeightOffset=%s\n' \
+            "$(mix_sanitize_target_weights "${13:-}")" \
+            "$(mix_clamp_weight_offset "${14:-0}")" \
+            "$(mix_clamp_weight_offset "${15:-0}")"
         printf 'previousFont=%s\n' "$_previous"
         printf 'previousLegacy=%s\n' "$_previous_legacy"
         printf 'time=%s\n' "$(date +%s 2>/dev/null || echo 0)"
@@ -347,11 +387,14 @@ stage_generation_matches() {
         [ "$(read_value "$MIX_MANIFEST" "$_field")" = "$(read_value "$MIX_STAGE_STATE" "$_field")" ] || return 1
     done
     # Older stages had no tuning fields. Missing values continue to mean zero.
-    for _field in latinSize latinOffset; do
+    for _field in latinSize latinOffset latinWeightOffset digitWeightOffset; do
         _stage_tune=$(read_value "$MIX_STAGE_STATE" "$_field")
         _manifest_tune=$(read_value "$MIX_MANIFEST" "$_field")
         [ "${_stage_tune:-0}" = "${_manifest_tune:-0}" ] || return 1
     done
+    _stage_tw=$(read_value "$MIX_STAGE_STATE" targetWeights)
+    _manifest_tw=$(read_value "$MIX_MANIFEST" targetWeights)
+    [ "${_stage_tw:-}" = "${_manifest_tw:-}" ] || return 1
     [ -n "$(read_value "$MIX_MANIFEST" compositeHash)" ] || return 1
     return 0
 }
@@ -563,6 +606,9 @@ setup_runtime() {
     force_link "$REALMOD/common/ziyu_limits.py" "$RUNTIME/common/ziyu_limits.py" || return 1
     [ ! -f "$REALMOD/common/font_prepare_cache.py" ] || force_link "$REALMOD/common/font_prepare_cache.py" "$RUNTIME/common/font_prepare_cache.py" || return 1
     force_link "$REALMOD/common/font_ligatures.py" "$RUNTIME/common/font_ligatures.py" || return 1
+    force_link "$REALMOD/common/composite_charset.py" "$RUNTIME/common/composite_charset.py" || return 1
+    force_link "$REALMOD/common/font_space_compat.py" "$RUNTIME/common/font_space_compat.py" || return 1
+    force_link "$REALMOD/common/font_color_compat.py" "$RUNTIME/common/font_color_compat.py" || return 1
     force_link "$LEGACY/composite_font.py" "$RUNTIME/common/composite_font.py" || return 1
     force_link "$LEGACY/composite_layout.py" "$RUNTIME/common/composite_layout.py" || return 1
     force_link "$REALMOD/common/composite_tune.sh" "$RUNTIME/common/composite_tune.sh" || return 1
@@ -668,7 +714,7 @@ case "$_cmd" in
             printf '{"status":"error","message":"组合名称无效，或保存字体库组件不可用"}\n'
             exit 2
         fi
-        prepare_mix_stage "$2" "$3" "$4" "${5:-wght=400}" "${6:-wght=400}" "${7:-wght=400}" "${8:-}" "${9:-}" "${10:-}" "${11:-}" "${12:-0}" "${13:-0}" || {
+        prepare_mix_stage "$2" "$3" "$4" "${5:-wght=400}" "${6:-wght=400}" "${7:-wght=400}" "${8:-}" "${9:-}" "${10:-}" "${11:-}" "${12:-0}" "${13:-0}" "${14:-}" "${15:-0}" "${16:-0}" || {
             printf '{"status":"error","message":"无法创建复合字体生成暂存目录"}\n'
             exit 1
         }
@@ -696,6 +742,9 @@ export ZIYU_MIX_EXPECTED_LATIN="$(read_value "$MIX_STAGE_STATE" latin)"
 export ZIYU_MIX_EXPECTED_DIGIT="$(read_value "$MIX_STAGE_STATE" digit)"
 export ZIYU_MIX_LATIN_SIZE="$(read_value "$MIX_STAGE_STATE" latinSize)"
 export ZIYU_MIX_LATIN_OFFSET="$(read_value "$MIX_STAGE_STATE" latinOffset)"
+export ZIYU_MIX_TARGET_WEIGHTS="$(read_value "$MIX_STAGE_STATE" targetWeights)"
+export ZIYU_MIX_LATIN_WEIGHT_OFFSET="$(read_value "$MIX_STAGE_STATE" latinWeightOffset)"
+export ZIYU_MIX_DIGIT_WEIGHT_OFFSET="$(read_value "$MIX_STAGE_STATE" digitWeightOffset)"
 export MODDIR="$RUNTIME"
 export MODULE_DIR="$RUNTIME"
 

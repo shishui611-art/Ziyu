@@ -34,6 +34,11 @@ import stock_font_snapshot
 from hyperos_metrics_batch import (bitmap_bottom_slot, contract_for_slot, link_copy,
                                   read_inventory, write_metrics)
 
+try:
+    import font_color_compat as _color_compat
+except ImportError:
+    _color_compat = None
+
 
 def osans_digits_enabled(module: Path) -> bool:
     enabled = True
@@ -492,6 +497,8 @@ def build(module: Path, stage: Path) -> dict:
                 raise ValueError(f'字体兼容别名缺少已校验的原厂槽输出：{alias.name}')
             link_copy(canonical, alias)
             report.update(metricsSource='stock-alias', aliasOf=str(canonical.relative_to(stage)))
+        if _color_compat is not None:
+            _color_compat.repair_staged_aliases(stage)
         write_report(stage, reports)
         progress.update(85, f'系统字体已生成 {len(jobs)}/{len(jobs)}', force=True)
     finally:

@@ -29,14 +29,14 @@ import_probe_metadata() {
     [ -f "$IMPORT_PROBE" ] || return 1
     _probe_output=""
     if [ -n "${ZIYU_IMPORT_PYTHON:-}" ]; then
-        _probe_output=$("$ZIYU_IMPORT_PYTHON" "$IMPORT_PROBE" "$_probe_file" 2>/dev/null)
+        _probe_output=$(PYTHONPATH="${IMPORT_PROBE%/*}${PYTHONPATH:+:$PYTHONPATH}" "$ZIYU_IMPORT_PYTHON" "$IMPORT_PROBE" "$_probe_file" 2>/dev/null)
     elif [ -x "$IMPORT_PYBIN" ]; then
         _probe_output=$(PYTHONHOME="$IMPORT_PYROOT" \
-            PYTHONPATH="$IMPORT_PYROOT/lib/python3.14:$IMPORT_PYROOT/lib/python3.14/site-packages" \
+            PYTHONPATH="${IMPORT_PROBE%/*}:$IMPORT_PYROOT/lib/python3.14:$IMPORT_PYROOT/lib/python3.14/site-packages" \
             LD_LIBRARY_PATH="$IMPORT_PYROOT/lib:$IMPORT_PYROOT/lib/python3.14/lib-dynload${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
             "$IMPORT_PYBIN" "$IMPORT_PROBE" "$_probe_file" 2>/dev/null)
     elif command -v python3 >/dev/null 2>&1; then
-        _probe_output=$(python3 "$IMPORT_PROBE" "$_probe_file" 2>/dev/null)
+        _probe_output=$(PYTHONPATH="${IMPORT_PROBE%/*}${PYTHONPATH:+:$PYTHONPATH}" python3 "$IMPORT_PROBE" "$_probe_file" 2>/dev/null)
     fi
     case "$_probe_output" in *'|'*'|'*'|'*'|'*) ;; *) return 1 ;; esac
 

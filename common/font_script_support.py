@@ -94,8 +94,10 @@ def plan(source):
     with TTFont(source, lazy=True, recalcTimestamp=False, **kwargs) as font:
         if 'fvar' in font or 'CFF2' in font:
             raise ValueError('这款可变字体暂不支持缺字补齐，当前字体保持不变；未固定字重')
-        if any(tag in font for tag in ('COLR', 'CBDT', 'sbix', 'SVG ')):
-            raise ValueError('彩色字体暂不支持此应用方式')
+        if any(tag in font for tag in ('CBDT', 'CBLC', 'sbix')):
+            raise ValueError('彩色位图或 Emoji 字体不支持作为文字字体应用')
+        if any(tag in font for tag in ('COLR', 'SVG ')):
+            raise ValueError('缺字补齐模式暂不支持彩色字体，请换用完整字库或通过字体工坊组合后再应用')
     if identity(source) != before:
         raise ValueError('字体在检查期间已变化，请重新应用')
     return {'mode': 'fallback', 'languages': languages, 'sourceFace': index}

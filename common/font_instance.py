@@ -28,12 +28,18 @@ from fontTools.varLib.instancer import instantiateVariableFont
 from font_face_weight import weight_distance
 from font_native_instance import attempt as native_instance
 
+from composite_charset import (
+    CJK_PROBES,
+    DIGIT_CODEPOINTS,
+    DIGIT_PROBES,
+    DONOR_SUBSET_CODEPOINTS,
+    LATIN_PROBES,
+    SUPPLEMENTAL_DIGIT_SYMBOLS,
+    score_face_for_role,
+)
 from font_metrics_normalize import normalize_font_metrics
 from font_space_compat import ensure_space_glyphs
 
-CJK_PROBES = tuple(map(ord, "中文字体系统默认洛书汉字国一的。"))
-LATIN_PROBES = tuple(map(ord, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"))
-DIGIT_PROBES = tuple(map(ord, "0123456789"))
 AXIS_TAG_RE = re.compile(r"^[ -~]{1,4}$")
 
 
@@ -119,11 +125,8 @@ def font_weight(font: TTFont) -> int:
         return 400
 
 
-def face_score(font: TTFont, role: str, weight: int) -> tuple[int, int]:
-    cmap = font.getBestCmap() or {}
-    probes = CJK_PROBES if role == "cjk" else LATIN_PROBES if role == "latin" else DIGIT_PROBES
-    hits = sum(1 for codepoint in probes if codepoint in cmap)
-    return hits, -weight_distance(font, weight)
+def face_score(font: TTFont, role: str, weight: int) -> tuple[int, int, int, int, int]:
+    return score_face_for_role(font, role, weight)
 
 
 def pick_face(path: Path, role: str, weight: int) -> int:
@@ -227,14 +230,9 @@ def materialize(
                 font = native
                 native_used = True
         if role in ("latin", "digit"):
-            latin = (set(range(0x20, 0x30)) | set(range(0x3A, 0x7F))
-                     | set(range(0xA0, 0x250)) | set(range(0x300, 0x370))
-                     | set(range(0x1E00, 0x1F00)) | set(range(0x2000, 0x2070))
-                     | set(range(0x20A0, 0x20D0)) | set(range(0x2100, 0x2150)))
-            digits = (set(range(0x30, 0x3A)) | set(range(0xFF10, 0xFF1A))
-                      | {0xB2, 0xB3, 0xB9} | set(range(0x2070, 0x207A))
-                      | set(range(0x2080, 0x208A)))
-            role_codepoints = (latin | digits) if role == "latin" else digits
+            role_codepoints = DONOR_SUBSET_CODEPOINTS if role == "latin" else (
+                DIGIT_CODEPOINTS | SUPPLEMENTAL_DIGIT_SYMBOLS | DONOR_SUBSET_CODEPOINTS
+            )
             # Donor slots contribute glyf/CFF outlines to the composite,
             # not SVG colour documents indexed by the source glyph IDs.
             # Drop that optional table before subsetting: the offline

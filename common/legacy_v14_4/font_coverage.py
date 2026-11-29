@@ -9,11 +9,22 @@ from pathlib import Path
 
 from fontTools.ttLib import TTCollection, TTFont
 
+try:
+    import font_color_compat as _color_compat
+except ImportError:
+    _color_compat = None
+
 
 CJK = tuple(map(ord, "中文字体系统默认汉字国家的一是"))
 LATIN = tuple(map(ord, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"))
 DIGITS = tuple(map(ord, "0123456789"))
 PUNCTUATION = tuple(map(ord, ".,!?-:;()[]/+'\""))
+
+
+def _face_cmap(font: TTFont) -> set[int]:
+    if _color_compat is not None:
+        return set(_color_compat.effective_cmap(font).keys())
+    return set((font.getBestCmap() or {}).keys())
 
 
 def load_cmaps(path: Path) -> list[set[int]]:
@@ -22,12 +33,12 @@ def load_cmaps(path: Path) -> list[set[int]]:
     if magic == b"ttcf":
         collection = TTCollection(str(path), lazy=True)
         try:
-            return [set((font.getBestCmap() or {}).keys()) for font in collection.fonts]
+            return [_face_cmap(font) for font in collection.fonts]
         finally:
             collection.close()
     font = TTFont(str(path), lazy=True, recalcTimestamp=False)
     try:
-        return [set((font.getBestCmap() or {}).keys())]
+        return [_face_cmap(font)]
     finally:
         font.close()
 

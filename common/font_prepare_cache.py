@@ -51,6 +51,8 @@ def prepare(source, output, role, weight, axes, cache_dir, materialize, engine_p
     from font_native_instance import engine_identity
     import font_face_weight
     import font_gvar_repair
+    import composite_charset
+    import font_space_compat
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     source_digest = digest(source)
@@ -61,8 +63,11 @@ def prepare(source, output, role, weight, axes, cache_dir, materialize, engine_p
     native_identity = engine_identity()
     face_engine = digest(font_face_weight.__file__)
     repair_engine = digest(font_gvar_repair.__file__)
-    key_data = {"schema": 3, "source": source_digest, "engine": digest(engine_path),
+    charset_engine = digest(composite_charset.__file__)
+    space_engine = digest(font_space_compat.__file__)
+    key_data = {"schema": 4, "source": source_digest, "engine": digest(engine_path),
                 "native": native_identity, "faceEngine": face_engine, "repairEngine": repair_engine,
+                "charsetEngine": charset_engine, "spaceEngine": space_engine,
                 "cacheEngine": digest(__file__), "fontTools": __version__, "role": cache_role, "face": face,
                 "weight": weight, "axes": axes}
     key = hashlib.sha256(json.dumps(key_data, sort_keys=True).encode()).hexdigest()
@@ -88,7 +93,9 @@ def prepare(source, output, role, weight, axes, cache_dir, materialize, engine_p
             if (digest(source) != key_data["source"] or digest(engine_path) != key_data["engine"]
                     or digest(__file__) != key_data["cacheEngine"]
                     or engine_identity() != native_identity or digest(font_face_weight.__file__) != face_engine
-                    or digest(font_gvar_repair.__file__) != repair_engine):
+                    or digest(font_gvar_repair.__file__) != repair_engine
+                    or digest(composite_charset.__file__) != charset_engine
+                    or digest(font_space_compat.__file__) != space_engine):
                 raise ValueError("字体源文件在处理过程中发生变化，请重新应用")
             checksum = digest(temporary)
             expected_digest = checksum
@@ -106,7 +113,9 @@ def prepare(source, output, role, weight, axes, cache_dir, materialize, engine_p
     if (digest(source) != key_data["source"] or digest(engine_path) != key_data["engine"]
             or digest(__file__) != key_data["cacheEngine"] or digest(output) != expected_digest
             or engine_identity() != native_identity or digest(font_face_weight.__file__) != face_engine
-            or digest(font_gvar_repair.__file__) != repair_engine):
+            or digest(font_gvar_repair.__file__) != repair_engine
+            or digest(composite_charset.__file__) != charset_engine
+            or digest(font_space_compat.__file__) != space_engine):
         Path(output).unlink(missing_ok=True)
         raise ValueError("字体源、引擎或缓存内容在处理过程中发生变化，请重新应用")
     os.utime(font, None)

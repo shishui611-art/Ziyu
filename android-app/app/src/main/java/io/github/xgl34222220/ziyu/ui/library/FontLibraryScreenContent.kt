@@ -65,7 +65,6 @@ import io.github.xgl34222220.ziyu.ui.design.ZiyuText
 import io.github.xgl34222220.ziyu.ui.design.ZiyuTextButton
 import io.github.xgl34222220.ziyu.ui.design.ZiyuTextField
 import io.github.xgl34222220.ziyu.ui.theme.LocalDockContentPadding
-import io.github.xgl34222220.ziyu.ui.theme.LocalUiStyle
 import io.github.xgl34222220.ziyu.ui.theme.LocalZiyuPaletteTokens
 import io.github.xgl34222220.ziyu.ui.theme.LocalZiyuThemeTokens
 import io.github.xgl34222220.ziyu.ui.theme.ZiyuCard
@@ -78,13 +77,15 @@ private val fontLibraryFilterLabels = listOf("全部", "收藏", "组合", "可�
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FontLibraryPageContent(
+    style: UiStyle,
     state: FontLibraryUiState,
     actions: FontLibraryActions,
     importAction: @Composable () -> Unit,
+    libraryTab: Int = 0,
+    onSelectLibraryTab: (Int) -> Unit = {},
 ) {
     val tokens = LocalZiyuPaletteTokens.current
     val layout = LocalZiyuThemeTokens.current.layout
-    val style = LocalUiStyle.current
     val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.6f)
     val context = LocalContext.current.applicationContext
     val layoutPreferences = remember(context) { context.getSharedPreferences("font-library-layout-v1", Context.MODE_PRIVATE) }
@@ -130,6 +131,11 @@ internal fun FontLibraryPageContent(
                         contentColor = MaterialTheme.colorScheme.primary,
                     )
                 }
+                ZiyuSegmentedTabs(
+                    labels = fontLibraryTabLabels,
+                    selectedIndex = libraryTab,
+                    onSelected = onSelectLibraryTab,
+                )
                 ZiyuTextField(
                     value = state.query,
                     onValueChange = actions.setQuery,

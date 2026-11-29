@@ -404,6 +404,14 @@ _ziyu_atomic_mountinfo_target_present() {
         "$_lsamtp_mountinfo" 2>/dev/null
 }
 
+_ziyu_atomic_mountinfo_target_count() {
+    _lsamtc_target="$1"
+    _lsamtc_mountinfo="${ZIYU_PID1_MOUNTINFO:-/proc/1/mountinfo}"
+    [ -r "$_lsamtc_mountinfo" ] || { printf '0\n'; return 1; }
+    awk -v target="$_lsamtc_target" '$5 == target { count++ } END { print count+0 }' \
+        "$_lsamtc_mountinfo" 2>/dev/null
+}
+
 _ziyu_atomic_mountinfo_owned_target() {
     _lsamot_target="$1"
     _lsamot_module=$(_ziyu_self_module)
@@ -460,27 +468,48 @@ _ziyu_atomic_rollback() {
                 fi
                 continue
             fi
-            if ! _ziyu_mount_observe rollback-unmount _ziyu_umount_cmd "$_lsar_target"; then
-                if ! _ziyu_atomic_mountinfo_target_present "$_lsar_target"; then
+            _lsar_stack_depth=0
+            _lsar_target_failed=0
+            while [ "$_lsar_stack_depth" -lt 8 ]; do
+                _lsar_before_count=$(_ziyu_atomic_mountinfo_target_count "$_lsar_target" 2>/dev/null || echo 0)
+                if ! _ziyu_mount_observe rollback-unmount _ziyu_umount_cmd "$_lsar_target"; then
+                    if ! _ziyu_atomic_mountinfo_target_present "$_lsar_target"; then
+                        break
+                    fi
+                    _lsar_lazy_ok=0
+                    if [ "${ZIYU_SELF_ALLOW_LAZY_UMOUNT:-0}" = 1 ] && \
+                       _ziyu_atomic_mountinfo_owned_target "$_lsar_target"; then
+                        if command -v umount >/dev/null 2>&1; then
+                            _ziyu_mount_observe rollback-lazy-unmount umount -l "$_lsar_target" && _lsar_lazy_ok=1
+                        elif command -v toybox >/dev/null 2>&1; then
+                            _ziyu_mount_observe rollback-lazy-unmount toybox umount -l "$_lsar_target" && _lsar_lazy_ok=1
+                        elif command -v busybox >/dev/null 2>&1; then
+                            _ziyu_mount_observe rollback-lazy-unmount busybox umount -l "$_lsar_target" && _lsar_lazy_ok=1
+                        fi
+                        if [ "$_lsar_lazy_ok" = 1 ]; then
+                            _lsar_after_lazy=$(_ziyu_atomic_mountinfo_target_count "$_lsar_target" 2>/dev/null || echo 0)
+                            if [ "$_lsar_after_lazy" -gt 0 ] && [ "$_lsar_after_lazy" -lt "$_lsar_before_count" ] && \
+                               _ziyu_atomic_mountinfo_owned_target "$_lsar_target"; then
+                                _lsar_stack_depth=$((_lsar_stack_depth + 1))
+                                continue
+                            fi
+                            if _ziyu_atomic_mountinfo_owned_target "$_lsar_target"; then
+                                _lsar_lazy_ok=0
+                            fi
+                        fi
+                    fi
+                    [ "$_lsar_lazy_ok" = 1 ] || _lsar_target_failed=1
+                    break
+                fi
+                _lsar_after_count=$(_ziyu_atomic_mountinfo_target_count "$_lsar_target" 2>/dev/null || echo 0)
+                if [ "$_lsar_after_count" -gt 0 ] && [ "$_lsar_after_count" -lt "$_lsar_before_count" ] && \
+                   _ziyu_atomic_mountinfo_owned_target "$_lsar_target"; then
+                    _lsar_stack_depth=$((_lsar_stack_depth + 1))
                     continue
                 fi
-                _lsar_lazy_ok=0
-                if [ "${ZIYU_SELF_ALLOW_LAZY_UMOUNT:-0}" = 1 ] && \
-                   _ziyu_atomic_mountinfo_owned_target "$_lsar_target"; then
-                    if command -v umount >/dev/null 2>&1; then
-                        _ziyu_mount_observe rollback-lazy-unmount umount -l "$_lsar_target" && _lsar_lazy_ok=1
-                    elif command -v toybox >/dev/null 2>&1; then
-                        _ziyu_mount_observe rollback-lazy-unmount toybox umount -l "$_lsar_target" && _lsar_lazy_ok=1
-                    elif command -v busybox >/dev/null 2>&1; then
-                        _ziyu_mount_observe rollback-lazy-unmount busybox umount -l "$_lsar_target" && _lsar_lazy_ok=1
-                    fi
-                    if [ "$_lsar_lazy_ok" = 1 ] && \
-                       _ziyu_atomic_mountinfo_owned_target "$_lsar_target"; then
-                        _lsar_lazy_ok=0
-                    fi
-                fi
-                [ "$_lsar_lazy_ok" = 1 ] || printf '%s\n' "$_lsar_target" >> "$_lsar_remaining" || return 1
-            fi
+                break
+            done
+            [ "$_lsar_target_failed" = 0 ] || printf '%s\n' "$_lsar_target" >> "$_lsar_remaining" || return 1
         done < "$_lsar_reverse"
     fi
     rm -f "$_lsar_reverse"

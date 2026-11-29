@@ -166,7 +166,7 @@ def patch(source_path: Path, target_path: Path, output_path: Path, weight: int) 
         if native is not None:
             source.close()
             source = native
-        elif points != source_points:
+        elif points != source_points and not any(tag in source for tag in ('SVG ', 'CBDT', 'CBLC', 'sbix')):
             options = subset.Options()
             options.name_IDs = ['*']
             options.name_legacy = True

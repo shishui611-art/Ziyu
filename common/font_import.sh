@@ -19,6 +19,7 @@ fi
 USER_IMPORT_DIR="${USER_IMPORT_DIR:-${ZIYU_PUBLIC_DIR:-/sdcard/ziyu}/import}"
 IMPORT_CACHE_DIR="${IMPORT_CACHE_DIR:-${MODULE_DIR:-/data/adb/modules/ziyu}/cache/import}"
 IMPORT_PROBE="${IMPORT_PROBE:-${MODULE_DIR:-/data/adb/modules/ziyu}/common/font_import_probe.py}"
+IMPORT_COLOR_COMPAT="${IMPORT_COLOR_COMPAT:-${MODULE_DIR:-/data/adb/modules/ziyu}/common/font_color_compat.py}"
 IMPORT_ZIP_EXTRACTOR="${IMPORT_ZIP_EXTRACTOR:-${MODULE_DIR:-/data/adb/modules/ziyu}/common/font_zip_extract.py}"
 IMPORT_PYROOT="${IMPORT_PYROOT:-${MODULE_DIR:-/data/adb/modules/ziyu}/common/python}"
 IMPORT_PYBIN="${IMPORT_PYBIN:-$IMPORT_PYROOT/bin/ziyu-python}"
@@ -44,14 +45,14 @@ import_probe_metadata() {
     [ -f "$IMPORT_PROBE" ] || return 1
     _probe_output=""
     if [ -n "${ZIYU_IMPORT_PYTHON:-}" ]; then
-        _probe_output=$("$ZIYU_IMPORT_PYTHON" "$IMPORT_PROBE" "$_probe_file" 2>/dev/null)
+        _probe_output=$(PYTHONPATH="${IMPORT_PROBE%/*}${PYTHONPATH:+:$PYTHONPATH}" "$ZIYU_IMPORT_PYTHON" "$IMPORT_PROBE" "$_probe_file" 2>/dev/null)
     elif [ -x "$IMPORT_PYBIN" ]; then
         _probe_output=$(PYTHONHOME="$IMPORT_PYROOT" \
-            PYTHONPATH="$IMPORT_PYROOT/lib/python3.14:$IMPORT_PYROOT/lib/python3.14/site-packages" \
+            PYTHONPATH="${IMPORT_PROBE%/*}:$IMPORT_PYROOT/lib/python3.14:$IMPORT_PYROOT/lib/python3.14/site-packages" \
             LD_LIBRARY_PATH="$IMPORT_PYROOT/lib:$IMPORT_PYROOT/lib/python3.14/lib-dynload${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
             "$IMPORT_PYBIN" "$IMPORT_PROBE" "$_probe_file" 2>/dev/null)
     elif command -v python3 >/dev/null 2>&1; then
-        _probe_output=$(python3 "$IMPORT_PROBE" "$_probe_file" 2>/dev/null)
+        _probe_output=$(PYTHONPATH="${IMPORT_PROBE%/*}${PYTHONPATH:+:$PYTHONPATH}" python3 "$IMPORT_PROBE" "$_probe_file" 2>/dev/null)
     fi
     case "$_probe_output" in *'|'*'|'*'|'*'|'*) printf '%s
 ' "$_probe_output"; return 0 ;; esac
@@ -122,7 +123,7 @@ import_prop_value() {
 
 # 为导入后的字体族写显示元数据。字体文件名用于稳定识别，App 显示名称则使用原模块中文名。
 import_write_font_config() {
-    _font_id="$1"; _display_name="$2"; _zip_name="$3"; _version="$4"; _author="$5"; _supports_cjk="$6"; _variable="$7"
+    _font_id="$1"; _display_name="$2"; _zip_name="$3"; _version="$4"; _author="$5"; _supports_cjk="$6"; _variable="$7"; _is_color="${8:-false}"
     [ -n "$_font_id" ] || return 1
     _cfg="$USER_FONTS_DIR/${_font_id}.conf"
     _display_name=$(printf '%s' "$_display_name" | tr -d '\r\n')
@@ -135,8 +136,28 @@ import_write_font_config() {
         printf 'author=%s\n' "${_author:-未知}"
         printf 'supports_cjk=%s\n' "$_supports_cjk"
         printf 'is_variable=%s\n' "$_variable"
+        printf 'is_color=%s\n' "$_is_color"
     } > "$_cfg" 2>/dev/null || return 1
     chmod 0644 "$_cfg" 2>/dev/null || true
+}
+
+import_is_color_text_font() {
+    _ictf_file="$1"
+    [ -f "$IMPORT_COLOR_COMPAT" ] || return 1
+    if [ -n "${ZIYU_IMPORT_PYTHON:-}" ]; then
+        PYTHONPATH="${IMPORT_COLOR_COMPAT%/*}${PYTHONPATH:+:$PYTHONPATH}" "$ZIYU_IMPORT_PYTHON" "$IMPORT_COLOR_COMPAT" is-color-text "$_ictf_file" >/dev/null 2>&1
+        return $?
+    elif [ -x "$IMPORT_PYBIN" ]; then
+        PYTHONHOME="$IMPORT_PYROOT" \
+        PYTHONPATH="${IMPORT_COLOR_COMPAT%/*}:$IMPORT_PYROOT/lib/python3.14:$IMPORT_PYROOT/lib/python3.14/site-packages" \
+        LD_LIBRARY_PATH="$IMPORT_PYROOT/lib:$IMPORT_PYROOT/lib/python3.14/lib-dynload${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            "$IMPORT_PYBIN" "$IMPORT_COLOR_COMPAT" is-color-text "$_ictf_file" >/dev/null 2>&1
+        return $?
+    elif command -v python3 >/dev/null 2>&1; then
+        PYTHONPATH="${IMPORT_COLOR_COMPAT%/*}${PYTHONPATH:+:$PYTHONPATH}" python3 "$IMPORT_COLOR_COMPAT" is-color-text "$_ictf_file" >/dev/null 2>&1
+        return $?
+    fi
+    return 1
 }
 
 import_is_icon_name() {
@@ -330,7 +351,16 @@ import_zip_package() {
         case "$_base" in *'|'*) _ignored=$((_ignored + 1)); continue ;; esac
         if import_is_icon_name "$_base"; then _ignored=$((_ignored + 1)); continue; fi
         if ! font_validate "$_f" text 2>/dev/null; then _invalid=$((_invalid + 1)); continue; fi
-        if import_is_color_font_name "$_base" || [ "$FONT_CHECK_COLOR" = true ]; then _ignored=$((_ignored + 1)); continue; fi
+        if import_is_color_font_name "$_base"; then _ignored=$((_ignored + 1)); continue; fi
+        _is_color=false
+        if [ "$FONT_CHECK_COLOR" = true ]; then
+            if import_is_color_text_font "$_f"; then
+                _is_color=true
+            else
+                _ignored=$((_ignored + 1))
+                continue
+            fi
+        fi
         _valid=$((_valid + 1))
         _probe=$(import_probe_metadata "$_f" 2>/dev/null)
         _probe_family=""; _probe_subfamily=""; _probe_weight=""; _probe_italic=""; _probe_variable=""; _probe_supports_cjk=""
@@ -346,15 +376,15 @@ EOF_PROBE
         _role=$(import_weight_role_from_class "$_probe_weight" "$_base")
         _italic="${_probe_italic:-false}"
         _supports_cjk="${_probe_supports_cjk:-false}"
-        printf '%s|%s|text|%s|%s|%s|%s|%s|%s|%s|%s
-'             "$_family" "$_variable" "$_size" "$_base" "$_f" "$_class" "$_role" "${_probe_weight:-0}" "$_italic" "$_supports_cjk" >> "$_manifest"
+        printf '%s|%s|text|%s|%s|%s|%s|%s|%s|%s|%s|%s
+'             "$_family" "$_variable" "$_size" "$_base" "$_f" "$_class" "$_role" "${_probe_weight:-0}" "$_italic" "$_supports_cjk" "$_is_color" >> "$_manifest"
     done
 
     if [ "$_valid" -le 0 ]; then rm -rf "$_tmp"; printf '{"status":"error","message":"没有字体通过真实格式检测"}\n'; return 0; fi
 
     # 预选主文字字体：中文名称、字体族完整度和文件体积优先；VF 仅加分，不再无条件压过中文静态字重。
-    _best_score=-999999; _best_path=""; _best_family=""; _best_variable=false; _best_name=""; _best_class=neutral; _best_role=regular; _best_size=0; _best_supports_cjk=false
-    while IFS='|' read -r _family _variable _kind _size _base _path _class _role _weight_class _italic _supports_cjk; do
+    _best_score=-999999; _best_path=""; _best_family=""; _best_variable=false; _best_name=""; _best_class=neutral; _best_role=regular; _best_size=0; _best_supports_cjk=false; _best_color=false
+    while IFS='|' read -r _family _variable _kind _size _base _path _class _role _weight_class _italic _supports_cjk _is_color; do
         [ "$_kind" = text ] || continue
         [ "$_italic" = true ] && continue
         import_is_italic_name "$_base" && continue
@@ -367,11 +397,11 @@ EOF_PROBE
         case "$_role" in regular) _score=$((_score + 1400)) ;; medium) _score=$((_score + 900)) ;; semibold) _score=$((_score + 550)) ;; bold) _score=$((_score + 300)) ;; thin) _score=$((_score - 150)) ;; esac
         if [ "$_size" -lt 1048576 ]; then _score=$((_score - 5000)); elif [ "$_size" -lt 3145728 ]; then _score=$((_score - 2500)); elif [ "$_size" -lt 6291456 ]; then _score=$((_score - 800)); fi
         if [ "$_score" -gt "$_best_score" ]; then
-            _best_score=$_score; _best_path=$_path; _best_family=$_family; _best_variable=$_variable; _best_name=$_base; _best_class=$_class; _best_role=$_role; _best_size=$_size; _best_supports_cjk=$_supports_cjk
+            _best_score=$_score; _best_path=$_path; _best_family=$_family; _best_variable=$_variable; _best_name=$_base; _best_class=$_class; _best_role=$_role; _best_size=$_size; _best_supports_cjk=$_supports_cjk; _best_color="${_is_color:-false}"
         fi
     done < "$_manifest"
 
-    if [ ! -f "$_best_path" ]; then rm -rf "$_tmp"; printf '{"status":"error","message":"字体包中没有可用文字字体；彩色、图标和符号字体已忽略"}\n'; return 0; fi
+    if [ ! -f "$_best_path" ]; then rm -rf "$_tmp"; printf '{"status":"error","message":"字体包中没有可用文字字体；Emoji、图标和符号字体已忽略"}\n'; return 0; fi
 
     _family_count=$(awk -F'|' -v f="$_best_family" '$1==f && $3=="text"{n++} END{print n+0}' "$_manifest")
     _imported_text=0; _mode=single; _target_name=""
@@ -381,13 +411,14 @@ EOF_PROBE
         _copied=$(import_copy_unique "$_best_path" "$USER_FONTS_DIR" "$_target_name") && { _target_name=$(basename "$_copied"); _imported_text=1; }
     elif [ "$_family_count" -ge 2 ]; then
         _mode=family
-        while IFS='|' read -r _family _variable _kind _size _base _path _class _role _weight_class _italic _supports_cjk; do
+        while IFS='|' read -r _family _variable _kind _size _base _path _class _role _weight_class _italic _supports_cjk _is_color; do
             [ "$_kind" = text ] || continue; [ "$_family" = "$_best_family" ] || continue
             [ "$_italic" = true ] && continue
             import_is_italic_name "$_base" && continue
             _label=$(import_weight_label "$_role"); _ext=$(import_real_extension "$_path"); _name="${_package_label}-${_label}.${_ext}"
             _copied=$(import_copy_unique "$_path" "$USER_FONTS_DIR" "$_name") || continue
             _imported_text=$((_imported_text + 1))
+            [ "$_is_color" = true ] && _best_color=true
             if [ "$_role" = regular ] && [ -z "$_target_name" ]; then _target_name=$(basename "$_copied"); fi
             [ "$_path" = "$_best_path" ] && [ -z "$_target_name" ] && _target_name=$(basename "$_copied")
         done < "$_manifest"
@@ -395,7 +426,7 @@ EOF_PROBE
     else
         # 单文件模块若存在多个系统别名，只对最终候选做 cmp，不再对全部文件反复 SHA-256。
         _same=0
-        while IFS='|' read -r _family _variable _kind _size _base _path _class _role _weight_class _italic _supports_cjk; do
+        while IFS='|' read -r _family _variable _kind _size _base _path _class _role _weight_class _italic _supports_cjk _is_color; do
             [ "$_kind" = text ] || continue; [ "$_size" = "$_best_size" ] || continue
             cmp -s "$_best_path" "$_path" 2>/dev/null && _same=$((_same + 1))
         done < "$_manifest"
@@ -407,7 +438,7 @@ EOF_PROBE
     if [ "$_imported_text" -gt 0 ]; then
         _font_id=$(detect_font_family "$_target_name")
         _supports_cjk="${_best_supports_cjk:-false}"
-        import_write_font_config "$_font_id" "$_display_name" "$_zip_name" "$_module_version" "$_module_author" "$_supports_cjk" "$_best_variable" || true
+        import_write_font_config "$_font_id" "$_display_name" "$_zip_name" "$_module_version" "$_module_author" "$_supports_cjk" "$_best_variable" "${_best_color:-false}" || true
     fi
 
     rm -rf "$_tmp" 2>/dev/null || true
@@ -419,7 +450,7 @@ EOF_PROBE
         case "$_best_class" in cjk) _reason="中文命名字体缺少部分必要字形" ;; cjk_traditional) _reason="繁体命名字体缺少部分必要字形" ;; east_asian) _reason="东亚字体缺少部分必要字形" ;; latin) _reason="该模块主字体仅适合作为拉丁字体" ;; *) _reason="未检测到完整中文覆盖" ;; esac
     fi
     _message="已导入：$_display_name"
-    printf '{"status":"ok","data":{"package":"%s","id":"%s","displayName":"%s","selected":"%s","source":"%s","family":"%s","mode":"%s","supportsCjk":%s,"reason":"%s","familyFiles":%d,"importedText":%d,"valid":%d,"invalid":%d,"ignored":%d,"message":"%s"}}\n' \
-        "$(json_escape "$_zip_name")" "$(json_escape "$_font_id")" "$(json_escape "$_display_name")" "$(json_escape "$_target_name")" "$(json_escape "$_best_name")" "$(json_escape "$_best_family")" "$(json_escape "$_mode")" "${_supports_cjk:-false}" "$(json_escape "$_reason")" \
+    printf '{"status":"ok","data":{"package":"%s","id":"%s","displayName":"%s","selected":"%s","source":"%s","family":"%s","mode":"%s","supportsCjk":%s,"color":%s,"reason":"%s","familyFiles":%d,"importedText":%d,"valid":%d,"invalid":%d,"ignored":%d,"message":"%s"}}\n' \
+        "$(json_escape "$_zip_name")" "$(json_escape "$_font_id")" "$(json_escape "$_display_name")" "$(json_escape "$_target_name")" "$(json_escape "$_best_name")" "$(json_escape "$_best_family")" "$(json_escape "$_mode")" "${_supports_cjk:-false}" "${_best_color:-false}" "$(json_escape "$_reason")" \
         "$_family_count" "$_imported_text" "$_valid" "$_invalid" "$_ignored" "$(json_escape "$_message")"
 }

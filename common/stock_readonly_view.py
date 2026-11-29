@@ -142,6 +142,114 @@ class StockReadonlyView:
         self.base = Path(tempfile.mkdtemp(prefix=f'{os.getpid()}-', dir=parent))
         self.libc = libc
 
+    @staticmethod
+    def _module_root() -> Path:
+        return Path(os.environ.get('MODDIR', os.environ.get('MODULE_DIR', '/data/adb/modules/ziyu')))
+
+    @classmethod
+    def _nomount_redirection_absent(cls) -> bool:
+        """Fail-closed proof that NoMount kernel inode redirection is inactive.
+
+        Only when NoMount cannot intercept (st_dev, st_ino) reads in the kernel
+        may StockReadonlyView fall back to mounting the verified read-only ROM
+        block device directly inside its isolated private mount namespace.
+        """
+        module = cls._module_root()
+        if (module / '.ziyu-state/nomount-rules.current').exists():
+            return False
+        try:
+            boot_id = Path('/proc/sys/kernel/random/boot_id').read_text(encoding='utf-8').strip()
+        except OSError:
+            return False
+        if not boot_id:
+            return False
+        backend_file = module / 'config/mount-backend.conf'
+        try:
+            if backend_file.is_symlink() or not backend_file.is_file():
+                return False
+            fields = {}
+            for line in backend_file.read_text(encoding='utf-8', errors='ignore').splitlines():
+                if '=' in line:
+                    k, v = line.split('=', 1)
+                    fields[k.strip()] = v.strip()
+        except OSError:
+            return False
+        if fields.get('boot_id') != boot_id:
+            return False
+        active_backend = fields.get('active_backend', '')
+        if active_backend not in ('self', 'external', 'manager', 'none'):
+            return False
+        if fields.get('active_self_backend') == 'nomount':
+            return False
+        provider_id = fields.get('provider_id', '')
+        meta_engine = fields.get('meta_engine', '')
+        if active_backend == 'external' and provider_id in ('nomount', 'finasu-nomount'):
+            return False
+        nm_usable = fields.get('nomount_kernel_usable', '')
+        if nm_usable == '1':
+            return False
+        meta_link = Path(os.environ.get('ZIYU_META_DETECT_ROOT', '/data/adb')) / 'metamodule'
+        meta_is_nomount = False
+        if meta_link.exists() or meta_link.is_symlink():
+            try:
+                meta_dir = meta_link.resolve(strict=True)
+                prop = meta_dir / 'module.prop'
+                if prop.is_file() and not (meta_dir / 'disable').exists() and not (meta_dir / 'remove').exists():
+                    for line in prop.read_text(encoding='utf-8', errors='ignore').splitlines():
+                        if line.startswith('id='):
+                            if line.split('=', 1)[1].strip().lower() in ('nomount', 'meta-nomount'):
+                                meta_is_nomount = True
+                            break
+            except OSError:
+                return False
+        if meta_is_nomount or meta_engine in ('nomount', 'meta-nomount') or provider_id in ('nomount', 'finasu-nomount'):
+            return nm_usable == '0' and fields.get('meta_ready') == '0'
+        if meta_engine == 'hybrid-mount' or provider_id == 'hybrid-mount':
+            return fields.get('meta_hybrid_mode') not in ('', 'vfs')
+        if fields.get('root_manager') == 'FinaSU':
+            return False
+        return True
+
+    @classmethod
+    def _verify_direct_mount(cls, target: Path, fstype: str, info: os.stat_result) -> bool:
+        expected_dev = f'{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}'
+        target_str = str(target)
+        matched = False
+        try:
+            mountinfo = Path('/proc/self/mountinfo').read_text(encoding='utf-8', errors='ignore')
+        except OSError:
+            return False
+        for line in mountinfo.splitlines():
+            left, separator, right = line.partition(' - ')
+            a, b = left.split(), right.split()
+            if not separator or len(a) < 6 or len(b) < 3:
+                continue
+            mountpoint = cls._unescape(a[4])
+            if mountpoint.startswith(target_str + '/'):
+                return False
+            if mountpoint == target_str:
+                if (b[0] == fstype and a[2] == expected_dev
+                        and 'ro' in a[5].split(',') and 'ro' in b[2].split(',')):
+                    matched = True
+                else:
+                    return False
+        return matched
+
+    def _mount_direct_device(self, device: Path, target: Path, fstype: str,
+                             info: os.stat_result, mount_data: bytes | None) -> bool:
+        if not self._nomount_redirection_absent():
+            return False
+        if self.libc.mount(os.fsencode(device), os.fsencode(target), fstype.encode('ascii'), 1, mount_data) != 0:
+            return False
+        try:
+            if target.stat().st_dev != info.st_rdev or not self._verify_direct_mount(target, fstype, info):
+                self.libc.umount2(os.fsencode(target), 0)
+                return False
+        except OSError:
+            self.libc.umount2(os.fsencode(target), 0)
+            return False
+        return True
+
     def pick(self, logical: Path) -> Path | None:
         """Accept only the current PID 1 read-only ROM block source."""
         logical = logical.resolve()
@@ -166,38 +274,59 @@ class StockReadonlyView:
         if key not in self.views:
             self._isolate()
             target = self.base / f'view-{len(self.owned)}'
-            result = subprocess.run(['losetup', '-f', '-r', '-s', str(device)],
-                                    capture_output=True, text=True, timeout=8)
-            loop = result.stdout.strip()
-            if result.returncode:
-                raise OSError('cannot create an owned read-only loop view: ' + result.stderr.strip())
-            if not re.fullmatch(r'/dev/(?:block/)?loop[0-9]+', loop):
-                raise StockViewIntegrityError('cannot identify the created read-only loop view')
-            loop_fd = os.open(loop, os.O_RDONLY | os.O_CLOEXEC)
-            record = {'target': target, 'fd': loop_fd, 'mounted': False}
-            self.owned.append(record)
-            status = bytearray(232)
-            fcntl.ioctl(loop_fd, 0x4C05, status, True)  # LOOP_GET_STATUS64
-            flags = struct.unpack_from('<I', status, 52)[0]
-            if not flags & 1 or struct.unpack_from('<Q', status, 16)[0] != info.st_rdev:
-                raise StockViewIntegrityError('loop backing device or read-only flag did not match')
-            # Automatic cleanup also covers supervisor termination / hard crashes.
-            struct.pack_into('<I', status, 52, flags | 4)
-            fcntl.ioctl(loop_fd, 0x4C04, status)  # LOOP_SET_STATUS64
-            if backing_block_size > 512:
-                try:
-                    fcntl.ioctl(loop_fd, 0x4C09, backing_block_size)  # LOOP_SET_BLOCK_SIZE
-                except OSError:
-                    pass
-            # Create the mountpoint only after the owned loop is registered and
-            # AUTOCLEAR is set. A failed losetup leaves no untracked directory.
-            target.mkdir(mode=0o700)
             mount_data = b'noload' if fstype == 'ext4' else None
-            if self.libc.mount(os.fsencode(loop), os.fsencode(target), fstype.encode('ascii'), 1, mount_data) != 0:
-                raise OSError(ctypes.get_errno(), 'cannot mount read-only stock view')
-            record['mounted'] = True
-            if target.stat().st_dev == info.st_rdev:
-                raise StockViewIntegrityError('stock view reused the redirected device')
+            record = {'target': target, 'fd': None, 'mounted': False}
+            self.owned.append(record)
+            target_created = False
+            loop_error: Exception | None = None
+            try:
+                result = subprocess.run(['losetup', '-f', '-r', '-s', str(device)],
+                                        capture_output=True, text=True, timeout=8)
+                loop = result.stdout.strip()
+                if result.returncode:
+                    raise OSError('cannot create an owned read-only loop view: ' + result.stderr.strip())
+                if not re.fullmatch(r'/dev/(?:block/)?loop[0-9]+', loop):
+                    raise StockViewIntegrityError('cannot identify the created read-only loop view')
+                loop_fd = os.open(loop, os.O_RDONLY | os.O_CLOEXEC)
+                record['fd'] = loop_fd
+                status = bytearray(232)
+                fcntl.ioctl(loop_fd, 0x4C05, status, True)  # LOOP_GET_STATUS64
+                flags = struct.unpack_from('<I', status, 52)[0]
+                if not flags & 1 or struct.unpack_from('<Q', status, 16)[0] != info.st_rdev:
+                    raise StockViewIntegrityError('loop backing device or read-only flag did not match')
+                # Automatic cleanup also covers supervisor termination / hard crashes.
+                struct.pack_into('<I', status, 52, flags | 4)
+                fcntl.ioctl(loop_fd, 0x4C04, status)  # LOOP_SET_STATUS64
+                if backing_block_size > 512:
+                    try:
+                        fcntl.ioctl(loop_fd, 0x4C09, backing_block_size)  # LOOP_SET_BLOCK_SIZE
+                    except OSError:
+                        pass
+                # Create the mountpoint only after the owned loop is registered and
+                # AUTOCLEAR is set. A failed losetup leaves no untracked directory.
+                target.mkdir(mode=0o700)
+                target_created = True
+                if self.libc.mount(os.fsencode(loop), os.fsencode(target), fstype.encode('ascii'), 1, mount_data) != 0:
+                    raise OSError(ctypes.get_errno(), 'cannot mount read-only stock view')
+                record['mounted'] = True
+                if target.stat().st_dev == info.st_rdev:
+                    raise StockViewIntegrityError('stock view reused the redirected device')
+            except (OSError, subprocess.SubprocessError) as error:
+                loop_error = error
+                if record['fd'] is not None:
+                    try:
+                        os.close(record['fd'])
+                    finally:
+                        record['fd'] = None
+                if self._nomount_redirection_absent():
+                    if not target_created:
+                        target.mkdir(mode=0o700)
+                        target_created = True
+                    if self._mount_direct_device(device, target, fstype, info, mount_data):
+                        record['mounted'] = True
+                        loop_error = None
+            if loop_error is not None:
+                raise loop_error
             self.views[key] = target
         view_root = self.views[key]
         selected = view_root / relative
@@ -212,7 +341,8 @@ class StockReadonlyView:
             target = record['target']
             if record['mounted'] and self.libc.umount2(os.fsencode(target), 0) != 0:
                 failures.append(f'cannot release owned stock mount: {target}')
-            os.close(record['fd'])  # AUTOCLEAR releases only this owned loop.
+            if record['fd'] is not None:
+                os.close(record['fd'])  # AUTOCLEAR releases only this owned loop.
             try:
                 target.rmdir()
             except OSError as error:

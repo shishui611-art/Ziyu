@@ -742,7 +742,64 @@ _lbr_service_verification_current() {
     return 0
 }
 
+_lbr_hook_lock_acquire() {
+    _lbr_lock_path="$1"
+    _lbr_lock_helper="$MODDIR/common/font_switch_lock.sh"
+    [ -f "$_lbr_lock_helper" ] || _lbr_lock_helper="$_lbr_source_common/font_switch_lock.sh"
+    if [ -f "$_lbr_lock_helper" ] && ! type ziyu_font_lock_acquire >/dev/null 2>&1; then
+        . "$_lbr_lock_helper" || return 1
+    fi
+    type ziyu_font_lock_acquire >/dev/null 2>&1 || return 0
+    _lbr_lock_timeout="${ZIYU_BACKEND_LOCK_TIMEOUT:-45}"
+    case "$_lbr_lock_timeout" in ''|*[!0-9]*) _lbr_lock_timeout=45 ;; esac
+    _lbr_lock_deadline=$(($(date +%s 2>/dev/null || echo 0) + _lbr_lock_timeout))
+    _lbr_lock_tries=0
+    while :; do
+        ziyu_font_lock_acquire "$_lbr_lock_path" "$$"
+        _lbr_lock_rc=$?
+        [ "$_lbr_lock_rc" -ne 0 ] || return 0
+        [ "$_lbr_lock_rc" -eq 2 ] || return 1
+        _lbr_lock_tries=$((_lbr_lock_tries + 1))
+        _lbr_lock_now=$(date +%s 2>/dev/null || echo 0)
+        if [ "$_lbr_lock_now" -ge "$_lbr_lock_deadline" ] || [ "$_lbr_lock_tries" -ge 120 ]; then
+            return 2
+        fi
+        sleep 0.5 2>/dev/null || sleep 1
+    done
+}
+
+_lbr_hook_lock_release() {
+    _lbr_lock_path="$1"
+    type ziyu_font_lock_release >/dev/null 2>&1 || return 0
+    ziyu_font_lock_release "$_lbr_lock_path" "$$" >/dev/null 2>&1 || true
+}
+
 ziyu_mount_backend_hook() {
+    _lbr_hook_stage="$1"
+    mkdir -p "$MODDIR/config" "$MODDIR/logs" "$MODDIR/.ziyu-state" || return 1
+    _lbr_lock_held=0
+    _lbr_lock_path="$MODDIR/.ziyu-state/mount-backend-hook.lock"
+    # Serialize concurrent boot hooks (notably service.sh and boot-completed.sh
+    # firing together under KernelSU late-load) so fallback self-mount never
+    # races or double-stacks bind mounts on the same targets.
+    if [ "${ZIYU_BACKEND_TEST_MODE:-0}" != 1 ] || [ "${ZIYU_BACKEND_TEST_LOCK:-0}" = 1 ]; then
+        _lbr_hook_lock_acquire "$_lbr_lock_path"
+        _lbr_acq_rc=$?
+        if [ "$_lbr_acq_rc" -ne 0 ]; then
+            _lbr_log "[HOOK-LOCK] stage=$_lbr_hook_stage failed to acquire mount backend lock rc=$_lbr_acq_rc"
+            return 1
+        fi
+        _lbr_lock_held=1
+    fi
+    _ziyu_mount_backend_hook_body "$_lbr_hook_stage"
+    _lbr_hook_rc=$?
+    if [ "$_lbr_lock_held" = 1 ]; then
+        _lbr_hook_lock_release "$_lbr_lock_path"
+    fi
+    return "$_lbr_hook_rc"
+}
+
+_ziyu_mount_backend_hook_body() {
     _lbr_stage="$1"
     mkdir -p "$MODDIR/config" "$MODDIR/logs" || return 1
     # 轻量启动：挂载运行时不再重复执行 OTA/开机保护判定。

@@ -111,7 +111,7 @@ _uc_legacy() {
     _ucl_font="$1"; _ucl_reason="$2"
     _ucl_warning=''
     case "$_ucl_reason" in
-        default-font|composite-runtime|composite-family|physical-continuous-switch|font-clipping-compatibility|scoped-script-font)
+        default-font|composite-runtime|composite-family|physical-continuous-switch|font-clipping-compatibility|scoped-script-font|color-text-font)
             _uc_log "INFO compatibility path selected font=$_ucl_font reason=$_ucl_reason"
             ;;
         *)
@@ -190,22 +190,31 @@ _uc_paths() {
 }
 
 
-# 用户字体是否为彩色字体（防裁切不支持；此时自动跳过防裁切而不是让应用失败）。
-_uc_source_is_color() {
+# 用户字体族是否包含彩色字体（支持单文件与多字重族命名；应用时保留彩色表并跳过防裁切）。
+_uc_source_is_color() (
     _ucsc_font="$1"
-    _ucsc_src=''
+    [ -f "$MODDIR/common/font_check.sh" ] || exit 1
+    [ -f "$MODDIR/common/util_functions.sh" ] && . "$MODDIR/common/util_functions.sh" 2>/dev/null
+    . "$MODDIR/common/font_check.sh" 2>/dev/null || exit 1
     for _ucsc_ext in ttf otf ttc TTF OTF TTC; do
         _ucsc_candidate="$PUBLIC_DIR/fonts/$_ucsc_font.$_ucsc_ext"
-        if [ -f "$_ucsc_candidate" ]; then _ucsc_src="$_ucsc_candidate"; break; fi
+        [ -f "$_ucsc_candidate" ] || continue
+        if font_validate "$_ucsc_candidate" >/dev/null 2>&1 && [ "${FONT_CHECK_COLOR:-false}" = true ]; then
+            exit 0
+        fi
     done
-    [ -n "$_ucsc_src" ] || return 1
-    [ -f "$MODDIR/common/font_check.sh" ] || return 1
-    (
-        . "$MODDIR/common/font_check.sh" 2>/dev/null || exit 1
-        font_validate "$_ucsc_src" >/dev/null 2>&1 || exit 1
-        [ "${FONT_CHECK_COLOR:-false}" = true ]
-    )
-}
+    if type detect_font_family >/dev/null 2>&1; then
+        for _ucsc_candidate in "$PUBLIC_DIR/fonts"/*.ttf "$PUBLIC_DIR/fonts"/*.otf "$PUBLIC_DIR/fonts"/*.ttc \
+                               "$PUBLIC_DIR/fonts"/*.TTF "$PUBLIC_DIR/fonts"/*.OTF "$PUBLIC_DIR/fonts"/*.TTC; do
+            [ -f "$_ucsc_candidate" ] || continue
+            [ "$(detect_font_family "${_ucsc_candidate##*/}")" = "$_ucsc_font" ] || continue
+            if font_validate "$_ucsc_candidate" >/dev/null 2>&1 && [ "${FONT_CHECK_COLOR:-false}" = true ]; then
+                exit 0
+            fi
+        done
+    fi
+    exit 1
+)
 
 _uc_switch() {
     _uc_font="$1"
@@ -251,8 +260,12 @@ _uc_switch() {
         return 1
     }
     export ZIYU_FONT_CLIP_ENABLED
+    _uc_is_color=false
+    if _uc_source_is_color "$_uc_font"; then
+        _uc_is_color=true
+    fi
     if [ "$ZIYU_FONT_CLIP_ENABLED" = 1 ]; then
-        if _uc_source_is_color "$_uc_font"; then
+        if [ "$_uc_is_color" = true ]; then
             # 彩色字形无法按轮廓做防裁切；跳过防裁切继续应用，而不是让任务失败。
             export ZIYU_FONT_CLIP_FORCE_OFF=1
             export ZIYU_FONT_CLIP_ENABLED=0
@@ -271,6 +284,11 @@ _uc_switch() {
     case "$_uc_font" in
         mix|ZiyuAutoMix|ZiyuMix*) _uc_legacy "$_uc_font" composite-family; return $? ;;
     esac
+    if [ "$_uc_is_color" = true ]; then
+        # Color text fonts preserve COLR/CPAL/SVG raw bytes on the physical path.
+        _uc_legacy "$_uc_font" color-text-font
+        return $?
+    fi
 
     # Keep the established physical engine for A -> B and queued B -> C.
     # Its stock slot templates are persistent; rebuilding Universal from an

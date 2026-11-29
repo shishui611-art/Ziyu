@@ -10,6 +10,11 @@ from pathlib import Path
 
 from fontTools.ttLib import TTCollection, TTFont
 
+try:
+    import font_color_compat as _color_compat
+except ImportError:
+    _color_compat = None
+
 
 # A tiny phrase is not enough for a system-wide font: many decorative/subset fonts
 # happen to contain those characters but still render most Chinese UI as tofu boxes.
@@ -62,8 +67,19 @@ def declared_script_languages(font):
 
 def load_cmaps(path: Path, *, with_scripts=False):
     def read(font):
-        cmap = set((font.getBestCmap() or {}).keys())
-        return (cmap, declared_script_languages(font)) if with_scripts else cmap
+        raw_cmap = font.getBestCmap() or {}
+        if _color_compat is not None:
+            aliases = _color_compat.missing_radical_aliases(raw_cmap)
+            cmap = set(raw_cmap.keys()) | set(aliases.keys())
+            extra = {
+                "radicalAliases": len(aliases),
+                "colorFont": _color_compat.is_color_font(font),
+                "colorTextFont": _color_compat.is_vector_color_text_font(font),
+            }
+        else:
+            cmap = set(raw_cmap.keys())
+            extra = {"radicalAliases": 0, "colorFont": False, "colorTextFont": False}
+        return (cmap, declared_script_languages(font), extra) if with_scripts else cmap
     with path.open("rb") as stream:
         magic = stream.read(4)
     if magic == b"ttcf":
@@ -95,7 +111,7 @@ def count_core_han(cmap: set[int]) -> int:
 
 def inspect(path: Path) -> dict[str, object]:
     facts = load_cmaps(path, with_scripts=True)
-    faces = [cmap for cmap, _languages in facts]
+    faces = [cmap for cmap, _languages, _extra in facts]
     candidates = []
     for index, cmap in enumerate(faces):
         groups = {
@@ -112,6 +128,9 @@ def inspect(path: Path) -> dict[str, object]:
     han_count, _score, face, groups = max(
         candidates, default=(0, 0.0, -1, {})
     )
+    face_extra = facts[face][2] if 0 <= face < len(facts) else {
+        "radicalAliases": 0, "colorFont": False, "colorTextFont": False
+    }
     safe = bool(groups) and (
         han_count >= MIN_CORE_HAN
         and groups["cjk"][2] >= 0.95
@@ -130,6 +149,7 @@ def inspect(path: Path) -> dict[str, object]:
         languages = [] if safe else (declared or languages)
         scripts.append((len(languages), len(cmap), -index, languages))
     _, _, script_index, languages = max(scripts, default=(0, 0, 0, []))
+    radical_aliases = int(face_extra.get("radicalAliases", 0))
     return {
         "safe": safe,
         "face": face,
@@ -140,8 +160,15 @@ def inspect(path: Path) -> dict[str, object]:
         "scriptLanguages": languages,
         "scriptFace": -script_index,
         "applicationMode": "global" if safe else "fallback",
+        "radicalAliasesRecoverable": radical_aliases,
+        "colorFont": bool(face_extra.get("colorFont", False)),
+        "colorTextFont": bool(face_extra.get("colorTextFont", False)),
         "message": (
-            f"字形覆盖通过：核心汉字 {han_count} 个"
+            (
+                f"字形覆盖通过：核心汉字 {han_count} 个（含自动补齐部首映射 {radical_aliases} 个）"
+                if radical_aliases > 0
+                else f"字形覆盖通过：核心汉字 {han_count} 个"
+            )
             if safe
             else (
                 "字形覆盖不足：核心汉字 {han}/{minimum} 个、常用中文 {cjk}%、"

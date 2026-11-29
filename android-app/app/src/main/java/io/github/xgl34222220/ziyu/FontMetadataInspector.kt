@@ -290,6 +290,27 @@ private suspend fun loadDetailedFontMetadata(font: FontItem): DetailedFontMetada
                 append("  推荐角色：")
                     .append(if (roleLabels.isEmpty()) "不满足完整角色门禁" else roleLabels.joinToString("、"))
                     .append('\n')
+                val color = face.optJSONObject("color")
+                if (color?.optBoolean("isColor") == true) {
+                    val colorTables = color.optJSONArray("colorTables")
+                    val tableNames = List(colorTables?.length() ?: 0) { colorTables!!.optString(it) }
+                        .filter { it.isNotBlank() }
+                        .joinToString(" / ")
+                    val colorGlyphs = color.optInt("colorGlyphCount", 0)
+                    val palettes = color.optInt("paletteCount", 0)
+                    val details = buildList {
+                        if (tableNames.isNotBlank()) add(tableNames)
+                        if (colorGlyphs > 0) add("$colorGlyphs 个彩色字形")
+                        if (palettes > 0) add("$palettes 套调色板")
+                    }
+                    append("  彩色字形：")
+                        .append(if (details.isEmpty()) "支持" else details.joinToString(" · "))
+                        .append('\n')
+                }
+                val repairedAliases = coverage?.optInt("radicalAliasesRecoverable", 0) ?: 0
+                if (repairedAliases > 0) {
+                    append("  部首映射：自动补齐 ").append(repairedAliases).append(" 个常用汉字映射\n")
+                }
                 val axes = face.optJSONArray("axes")
                 if (axes != null && axes.length() > 0) {
                     append("  可变轴：")

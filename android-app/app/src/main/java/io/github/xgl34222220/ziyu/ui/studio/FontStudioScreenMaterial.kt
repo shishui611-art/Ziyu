@@ -92,9 +92,11 @@ internal fun FontStudioScreenMaterial(
             item { MaterialStudioNotice(state.error, error = true) }
         }
 
+        item(key = "multi_weight") { StudioMultiWeightCard(state, actions) }
+
         state.slots.forEach { slotState ->
             item(key = slotState.slot.name) {
-                StudioSlotEditorCard(slotState, state.busy || state.operationBusy, actions)
+                StudioSlotEditorCard(slotState, state.busy || state.operationBusy, actions, state.multiWeightEnabled)
             }
         }
 
@@ -268,6 +270,7 @@ private fun MaterialFinalAction(state: FontStudioUiState, actions: FontStudioAct
                     Text(if (direct != null) "准备应用" else "生成组合", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     Text(
                         if (direct != null) "三个部分使用同一款字体，可直接应用。"
+                        else if (state.multiWeightEnabled) "按所选 ${state.targetWeights.size} 个字重生成组合，保存到字体库并预览。"
                         else "按所选字重生成组合，保存到字体库并预览。",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 12.sp,

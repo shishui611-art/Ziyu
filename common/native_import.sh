@@ -177,15 +177,17 @@ $_probe
 EOF_RAW_PROBE
         [ "$_probe_supports_cjk" = true ] && _supports_cjk=true
     fi
+    _is_color="${FONT_CHECK_COLOR:-false}"
     {
         printf 'name=%s\n' "$_stem"
         printf 'description=直接导入字体文件\n'
         printf 'supports_cjk=%s\n' "$_supports_cjk"
         printf 'is_variable=%s\n' "${_probe_variable:-false}"
+        printf 'is_color=%s\n' "$_is_color"
     } > "$USER_FONTS_DIR/${_family}.conf" 2>/dev/null || true
     schedule_font_prewarm "$_family" "$_hash"
-    printf '{"status":"ok","data":{"kind":"font","id":"%s","name":"%s","format":"%s","supportsCjk":%s,"duplicate":false,"message":"字体已导入"}}\n' \
-        "$(json_escape "$_family")" "$(json_escape "$_stem")" "$_format" "$_supports_cjk"
+    printf '{"status":"ok","data":{"kind":"font","id":"%s","name":"%s","format":"%s","supportsCjk":%s,"color":%s,"duplicate":false,"message":"字体已导入"}}\n' \
+        "$(json_escape "$_family")" "$(json_escape "$_stem")" "$_format" "$_supports_cjk" "$_is_color"
 }
 
 import_web_font_file() {

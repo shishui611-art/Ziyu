@@ -307,6 +307,12 @@ composite_engine_identity() (
         [ -n "$_cei_hash" ] || return 1
         printf '%s\n' "$_cei_hash"
     done
+    for _cei_opt in "$MODDIR/common/composite_charset.py" "$MODDIR/common/font_space_compat.py"; do
+        [ -s "$_cei_opt" ] || continue
+        _cei_hash=$(composite_hash_file "$_cei_opt")
+        [ -n "$_cei_hash" ] || return 1
+        printf '%s\n' "$_cei_hash"
+    done
 )
 
 composite_sources_unchanged() {
@@ -405,8 +411,12 @@ build_composite_file() {
         set_mix_error '无法读取组合源字体摘要'; return 1;
     }
     composite_tune_load
+    _wclass=""
+    case "${ZIYU_MIX_WEIGHT_CLASS:-}" in
+        100|200|300|400|500|600|700|800|900) _wclass="$ZIYU_MIX_WEIGHT_CLASS" ;;
+    esac
     _engine_identity=$(composite_engine_identity) || { set_mix_error '复合字体引擎不完整'; return 1; }
-    _key_src="${_cjk_hash}-${_latin_hash}-${_digit_hash}-$_engine_identity$(composite_tune_key_suffix)-full-composite-v8"
+    _key_src="${_cjk_hash}-${_latin_hash}-${_digit_hash}-$_engine_identity$(composite_tune_key_suffix)${_wclass:+-wclass=$_wclass}-full-composite-v9"
     _key=$(printf '%s' "$_key_src" | { if command -v sha256sum >/dev/null 2>&1; then sha256sum; elif command -v toybox >/dev/null 2>&1; then toybox sha256sum; else cksum; fi; } | awk '{print $1}')
     _cached="$_cache/${_key}.otf"; _report="$_cache/${_key}.json"; _progress="$CONFIG_DIR/composite_progress.json"
     _receipt="${_cached}.sha256"
@@ -427,7 +437,7 @@ build_composite_file() {
         COMPOSITE_CACHE_HIT=true
         touch "$_cached" "$_report" 2>/dev/null || true
         write_progress cache '已验证并使用现有复合字体缓存' 100
-    elif [ "$_cjk_hash" = "$_latin_hash" ] && [ "$_cjk_hash" = "$_digit_hash" ] && \
+    elif [ -z "$_wclass" ] && [ "$_cjk_hash" = "$_latin_hash" ] && [ "$_cjk_hash" = "$_digit_hash" ] && \
          [ "$COMPOSITE_TUNE_SIZE" = 0 ] && [ "$COMPOSITE_TUNE_OFFSET" = 0 ] && \
          [ "$(font_detect_format "$_cjk_src")" != TTC ]; then
         # Selecting one complete font for all three roles needs no glyph rewrite.
@@ -447,14 +457,18 @@ build_composite_file() {
     else
         _tmp="$_cache/.${_key}.$$.tmp.otf"; _tmp_report="$_cache/.${_key}.$$.tmp.json"; _tmp_error="$_cache/.${_key}.$$.tmp.err"
         rm -f "$_tmp" "$_tmp_report" "$_tmp_error" "$_progress" 2>/dev/null || true
+        set -- sh "$_runner" --cjk "$_cjk_src" --latin "$_latin_src" --digit "$_digit_src" --output "$_tmp" --progress "$_progress" --latin-size "$COMPOSITE_TUNE_SIZE" --latin-offset "$COMPOSITE_TUNE_OFFSET"
+        if [ -n "$_wclass" ]; then
+            set -- "$@" --weight "$_wclass" --set-weight-class "$_wclass"
+        fi
         if command -v timeout >/dev/null 2>&1; then
-            MODDIR="$MODDIR" timeout 480 sh "$_runner" --cjk "$_cjk_src" --latin "$_latin_src" --digit "$_digit_src" --output "$_tmp" --progress "$_progress" --latin-size "$COMPOSITE_TUNE_SIZE" --latin-offset "$COMPOSITE_TUNE_OFFSET" > "$_tmp_report" 2> "$_tmp_error"
+            MODDIR="$MODDIR" timeout 480 "$@" > "$_tmp_report" 2> "$_tmp_error"
             _run_rc=$?
         elif command -v toybox >/dev/null 2>&1 && toybox timeout --help >/dev/null 2>&1; then
-            MODDIR="$MODDIR" toybox timeout 480 sh "$_runner" --cjk "$_cjk_src" --latin "$_latin_src" --digit "$_digit_src" --output "$_tmp" --progress "$_progress" --latin-size "$COMPOSITE_TUNE_SIZE" --latin-offset "$COMPOSITE_TUNE_OFFSET" > "$_tmp_report" 2> "$_tmp_error"
+            MODDIR="$MODDIR" toybox timeout 480 "$@" > "$_tmp_report" 2> "$_tmp_error"
             _run_rc=$?
         else
-            MODDIR="$MODDIR" sh "$_runner" --cjk "$_cjk_src" --latin "$_latin_src" --digit "$_digit_src" --output "$_tmp" --progress "$_progress" --latin-size "$COMPOSITE_TUNE_SIZE" --latin-offset "$COMPOSITE_TUNE_OFFSET" > "$_tmp_report" 2> "$_tmp_error"
+            MODDIR="$MODDIR" "$@" > "$_tmp_report" 2> "$_tmp_error"
             _run_rc=$?
         fi
         [ ! -s "$_tmp_error" ] || cat "$_tmp_error" >> "$LOG_FILE" 2>/dev/null || true
@@ -568,10 +582,13 @@ apply_mix() {
             set_mix_error '组合任务已取消'; return 7
         fi
         _prepared_dir="${ZIYU_MIX_MANIFEST%/*}"
-        mkdir -p "$_prepared_dir" 2>/dev/null || return 6
-        cp -f "$COMPOSITE_RESULT" "$_prepared_dir/mix-composite.ttf.tmp.$$" || return 6
-        mv -f "$_prepared_dir/mix-composite.ttf.tmp.$$" "$_prepared_dir/mix-composite.ttf" || return 6
-        write_mix_generation_manifest "$_cjk" "$_latin" "$_digit" || return 6
+        _prepared_out="${ZIYU_MIX_OUTPUT_FILE:-$_prepared_dir/mix-composite.ttf}"
+        mkdir -p "${_prepared_out%/*}" 2>/dev/null || return 6
+        cp -f "$COMPOSITE_RESULT" "${_prepared_out}.tmp.$$" || return 6
+        mv -f "${_prepared_out}.tmp.$$" "$_prepared_out" || return 6
+        if [ "${ZIYU_MIX_SKIP_MANIFEST:-false}" != true ]; then
+            write_mix_generation_manifest "$_cjk" "$_latin" "$_digit" || return 6
+        fi
         rm -f "$LOCK_FILE" 2>/dev/null || true
         trap - EXIT INT TERM
         return 0

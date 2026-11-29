@@ -53,6 +53,11 @@ internal fun FontStudioRoute(
             updateWeight = { slot, weight -> latestActions.updateWeight(slot, weight) },
             updateAxis = { slot, tag, value -> latestActions.updateAxis(slot, tag, value) },
             updateTune = { size, offset -> latestActions.updateTune(size, offset) },
+            setMultiWeightEnabled = { latestActions.setMultiWeightEnabled(it) },
+            toggleTargetWeight = { latestActions.toggleTargetWeight(it) },
+            setTargetWeights = { latestActions.setTargetWeights(it) },
+            updateWeightOffsets = { latin, digit -> latestActions.updateWeightOffsets(latin, digit) },
+            setPreviewWeight = { latestActions.setPreviewWeight(it) },
             applyProfile = { latestActions.applyProfile(it) },
             inspectCoverage = { latestActions.inspectCoverage(it) },
             startMix = {
@@ -64,7 +69,19 @@ internal fun FontStudioRoute(
         )
     }
 
-    LaunchedEffect(state.loading, state.busy, state.operationBusy, state.fonts, state.slots, state.latinSize, state.latinOffset) {
+    LaunchedEffect(
+        state.loading,
+        state.busy,
+        state.operationBusy,
+        state.fonts,
+        state.slots,
+        state.latinSize,
+        state.latinOffset,
+        state.multiWeightEnabled,
+        state.targetWeights,
+        state.latinWeightOffset,
+        state.digitWeightOffset,
+    ) {
         if (!state.loading && state.slots.all { it.font != null }) {
             profileBridge.saveCurrent(encodeStudioProfile(state))
         }
@@ -187,7 +204,10 @@ internal fun FontStudioRoute(
             title = { Text("为字体组合命名") },
             text = {
                 Column {
-                    Text("按当前中文、英文和数字字重生成一份组合，完成后保存到字体库。")
+                    Text(
+                        if (state.multiWeightEnabled) "按所选 ${state.targetWeights.size} 个字重档位生成组合字体，完成后保存到字体库。"
+                        else "按当前中文、英文和数字字重生成一份组合，完成后保存到字体库。",
+                    )
                     OutlinedTextField(
                         value = mixName,
                         onValueChange = { mixName = it },

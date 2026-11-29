@@ -327,6 +327,14 @@ internal fun ZiyuAppShell(
             deleteMany = viewModel::deleteFonts,
             restoreDefault = { restoreDefault = true },
             importSystemFonts = viewModel::importSystemFonts,
+            onOnlineFontImported = { fontId, displayName, supportsCjk, applyAfter ->
+                viewModel.handleOnlineFontImported(fontId, displayName, supportsCjk) { item ->
+                    if (applyAfter) {
+                        pendingApply = item
+                        viewModel.prewarmFont(item.id)
+                    }
+                }
+            },
         )
     }
     val studioActions = remember(viewModel, features) {
@@ -337,6 +345,11 @@ internal fun ZiyuAppShell(
             updateWeight = viewModel::updateMixWeight,
             updateAxis = viewModel::updateMixAxis,
             updateTune = viewModel::updateMixTune,
+            setMultiWeightEnabled = viewModel::setMixMultiWeightEnabled,
+            toggleTargetWeight = viewModel::toggleMixTargetWeight,
+            setTargetWeights = viewModel::setMixTargetWeights,
+            updateWeightOffsets = viewModel::setMixWeightOffsets,
+            setPreviewWeight = viewModel::setMixPreviewWeight,
             applyProfile = viewModel::applyMixProfile,
             inspectCoverage = features::inspectCoverage,
             startMix = viewModel::startMix,

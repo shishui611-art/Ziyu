@@ -23,6 +23,11 @@ from font_role_policy import assert_isolated, is_code_monospace, is_clock_slot
 import font_slot_weight as slot_weight
 from hyperos_metrics_batch import contract_for_slot, link_copy, read_inventory, write_metrics
 
+try:
+    import font_color_compat as _color_compat
+except ImportError:
+    _color_compat = None
+
 CJK_NAMES = frozenset(('DroidSansFallbackBBK.ttf', 'DroidSansFallbackMonster.ttf', 'VivoFont.ttf'))
 
 
@@ -64,7 +69,9 @@ def build(module: Path, stage: Path) -> dict:
             raise ValueError(f'字体目标超出暂存区：{logical}')
         jobs.append((source, destination, logical, contract))
     if not jobs:
-        return {'mapped': 0, 'generated': 0, 'reason': 'no-inventoried-vivo-cjk-slot'}
+        repaired = _color_compat.repair_staged_aliases(stage) if _color_compat is not None else {}
+        return {'mapped': 0, 'generated': 0, 'reason': 'no-inventoried-vivo-cjk-slot',
+                **({'cmapAliasRepair': repaired} if repaired.get('repairedMappings') else {})}
 
     outputs = Path(tempfile.mkdtemp(prefix='.originos-metrics-', dir=stage))
     prepared = []
@@ -95,7 +102,8 @@ def build(module: Path, stage: Path) -> dict:
                         keep_variable, collection_role=role)
                     with TTFont(donor, lazy=True, recalcBBoxes=False) as font:
                         probe = '中永国' if role == 'cjk' else 'AaZz0129'
-                        if not all(ord(ch) in (font.getBestCmap() or {}) for ch in probe):
+                        donor_cmap = _color_compat.effective_cmap(font) if _color_compat is not None else (font.getBestCmap() or {})
+                        if not all(ord(ch) in donor_cmap for ch in probe):
                             raise ValueError(f'源字体缺少 {role} 槽位所需字形：{logical}')
                     after = source.stat()
                     if source_identity != (after.st_dev, after.st_ino, after.st_size,
@@ -113,6 +121,8 @@ def build(module: Path, stage: Path) -> dict:
                             'typo': list(contract[4:7]), 'win': list(contract[7:9]), **report})
         for output, destination in prepared:
             link_copy(output, destination)
+        if _color_compat is not None:
+            _color_compat.repair_staged_aliases(stage)
         report_path = stage / '.ziyu-metrics-report.json'
         temporary = report_path.with_name(report_path.name + f'.tmp.{os.getpid()}')
         try:

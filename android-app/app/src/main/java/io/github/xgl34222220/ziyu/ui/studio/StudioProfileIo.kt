@@ -68,6 +68,10 @@ internal data class StudioProfile(
     val slots: Map<MixSlot, StudioProfileSlot>,
     val latinSize: Int = 0,
     val latinOffset: Int = 0,
+    val multiWeightEnabled: Boolean = false,
+    val targetWeights: List<Int> = emptyList(),
+    val latinWeightOffset: Int = 0,
+    val digitWeightOffset: Int = 0,
 )
 
 @Immutable
@@ -107,6 +111,10 @@ internal fun encodeStudioProfile(state: FontStudioUiState): String {
         .put("slots", slots)
         .put("latinSize", state.latinSize.coerceIn(-15, 15))
         .put("latinOffset", state.latinOffset.coerceIn(-10, 10))
+        .put("multiWeight", state.multiWeightEnabled)
+        .put("targetWeights", org.json.JSONArray(state.targetWeights))
+        .put("latinWeightOffset", state.latinWeightOffset.coerceIn(-200, 200))
+        .put("digitWeightOffset", state.digitWeightOffset.coerceIn(-200, 200))
         .toString(2)
 }
 
@@ -174,12 +182,25 @@ internal fun parseStudioProfile(
     if (errors.isNotEmpty() || parsedSlots.size != MixSlot.entries.size) {
         return StudioProfileParseResult(errors = errors.distinct(), warnings = warnings.distinct())
     }
+    val weightsArray = root.optJSONArray("targetWeights")
+    val parsedTargetWeights = buildList {
+        if (weightsArray != null) {
+            for (i in 0 until weightsArray.length()) {
+                val w = weightsArray.optInt(i, -1)
+                if (w in io.github.xgl34222220.ziyu.MIX_STANDARD_WEIGHTS) add(w)
+            }
+        }
+    }.distinct().sorted()
     return StudioProfileParseResult(
         profile = StudioProfile(
             name = root.optString("name", "导入方案").ifBlank { "导入方案" },
             slots = parsedSlots,
             latinSize = root.optInt("latinSize", 0).coerceIn(-15, 15),
             latinOffset = root.optInt("latinOffset", 0).coerceIn(-10, 10),
+            multiWeightEnabled = root.optBoolean("multiWeight", false) && parsedTargetWeights.size >= 2,
+            targetWeights = parsedTargetWeights,
+            latinWeightOffset = root.optInt("latinWeightOffset", 0).coerceIn(-200, 200),
+            digitWeightOffset = root.optInt("digitWeightOffset", 0).coerceIn(-200, 200),
         ),
         warnings = warnings.distinct(),
     )

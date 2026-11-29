@@ -24,7 +24,12 @@ import io.github.xgl34222220.ziyu.ui.theme.ZiyuCard
 
 /** One editor layout, with native controls and colors supplied by each style. */
 @Composable
-internal fun StudioSlotEditorCard(slot: StudioSlotUiState, busy: Boolean, actions: FontStudioActions) {
+internal fun StudioSlotEditorCard(
+    slot: StudioSlotUiState,
+    busy: Boolean,
+    actions: FontStudioActions,
+    multiWeightMode: Boolean = false,
+) {
     val palette = LocalZiyuPaletteTokens.current
     val material = LocalUiStyle.current == UiStyle.MATERIAL
     val font = slot.font
@@ -78,10 +83,26 @@ internal fun StudioSlotEditorCard(slot: StudioSlotUiState, busy: Boolean, action
                     }
                 }
                 Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (material) MaterialStudioAxisControls(font, slot.weight, slot.axes, !busy,
-                        { actions.updateWeight(slot.slot, it) }, { tag, value -> actions.updateAxis(slot.slot, tag, value) })
-                    else NativeStudioAxisControls(font, slot.weight, slot.axes, !busy,
-                        { actions.updateWeight(slot.slot, it) }, { tag, value -> actions.updateAxis(slot.slot, tag, value) })
+                    if (material) MaterialStudioAxisControls(
+                        font = font,
+                        weight = slot.weight,
+                        axes = slot.axes,
+                        enabled = !busy,
+                        onWeight = { actions.updateWeight(slot.slot, it) },
+                        onAxis = { tag, value -> actions.updateAxis(slot.slot, tag, value) },
+                        multiWeightMode = multiWeightMode,
+                        weightOffset = slot.weightOffset,
+                    )
+                    else NativeStudioAxisControls(
+                        font = font,
+                        weight = slot.weight,
+                        axes = slot.axes,
+                        enabled = !busy,
+                        onWeight = { actions.updateWeight(slot.slot, it) },
+                        onAxis = { tag, value -> actions.updateAxis(slot.slot, tag, value) },
+                        multiWeightMode = multiWeightMode,
+                        weightOffset = slot.weightOffset,
+                    )
                 }
             }
         }

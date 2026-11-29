@@ -37,7 +37,7 @@ _ziyu_mount_diag_kernel() {
     {
         printf '\n[kernel snapshot] rc=%s; historical messages, not proof of this attempt\n' "$_lmdk_rc"
         if [ "$_lmdk_rc" -eq 0 ]; then
-            grep -Ei 'overlay|avc:.*denied|kernelsu|sukisu|nomount' "$_lmdk_tmp" | tail -n 100
+            grep -Ei 'overlay|avc:.*denied|kernelsu|sukisu|nomount|loop[0-9]|ext4|erofs|f2fs|i/o error|blk_update_request|buffer i/o' "$_lmdk_tmp" | tail -n 100
         else
             head -n 8 "$_lmdk_tmp"
         fi

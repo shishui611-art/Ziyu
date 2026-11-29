@@ -71,6 +71,8 @@ internal fun MaterialStudioAxisControls(
     enabled: Boolean,
     onWeight: (Int) -> Unit,
     onAxis: (String, Float) -> Unit,
+    multiWeightMode: Boolean = false,
+    weightOffset: Int = 0,
 ) {
     val axisInfo = rememberWeightAxisInfo(font)
     when {
@@ -81,8 +83,20 @@ internal fun MaterialStudioAxisControls(
             fontSize = 12.sp,
         )
         font.variable && axisInfo.visibleAxes.isNotEmpty() -> {
+            val editableAxes = if (multiWeightMode) {
+                axisInfo.visibleAxes.filterNot { it.tag == "wght" }
+            } else {
+                axisInfo.visibleAxes
+            }
             Column(verticalArrangement = Arrangement.spacedBy(13.dp)) {
-                axisInfo.visibleAxes.forEach { axis ->
+                if (multiWeightMode) {
+                    Text(
+                        multiWeightSlotNote(font, weight, weightOffset),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                    )
+                }
+                editableAxes.forEach { axis ->
                     val minimum = axis.min
                     val maximum = axis.max.coerceAtLeast(minimum)
                     val isWeight = axis.tag == "wght"
@@ -139,6 +153,13 @@ internal fun MaterialStudioAxisControls(
                 }
             }
         }
+        multiWeightMode -> {
+            Text(
+                multiWeightSlotNote(font, weight, weightOffset),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+            )
+        }
         fontStaticWeights(font).size >= 2 -> {
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
@@ -172,6 +193,8 @@ internal fun NativeStudioAxisControls(
     enabled: Boolean,
     onWeight: (Int) -> Unit,
     onAxis: (String, Float) -> Unit,
+    multiWeightMode: Boolean = false,
+    weightOffset: Int = 0,
 ) {
     val axisInfo = rememberWeightAxisInfo(font)
     val tokens = LocalZiyuPaletteTokens.current
@@ -183,8 +206,26 @@ internal fun NativeStudioAxisControls(
             fontSize = 12.sp,
         )
         font.variable && axisInfo.visibleAxes.isNotEmpty() -> {
+            val editableAxes = if (multiWeightMode) {
+                axisInfo.visibleAxes.filterNot { it.tag == "wght" }
+            } else {
+                axisInfo.visibleAxes
+            }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                axisInfo.visibleAxes.forEach { axis ->
+                if (multiWeightMode) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = tokens.textPrimary.copy(alpha = .035f),
+                    ) {
+                        Text(
+                            multiWeightSlotNote(font, weight, weightOffset),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp),
+                            color = tokens.textSecondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+                editableAxes.forEach { axis ->
                     val minimum = axis.min
                     val maximum = axis.max.coerceAtLeast(minimum)
                     val isWeight = axis.tag == "wght"
@@ -251,6 +292,19 @@ internal fun NativeStudioAxisControls(
                         }
                     }
                 }
+            }
+        }
+        multiWeightMode -> {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = tokens.textPrimary.copy(alpha = .035f),
+            ) {
+                Text(
+                    multiWeightSlotNote(font, weight, weightOffset),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp),
+                    color = tokens.textSecondary,
+                    fontSize = 12.sp,
+                )
             }
         }
         fontStaticWeights(font).size >= 2 -> {
@@ -380,6 +434,19 @@ private fun AxisLoadingRow() {
             Modifier.fillMaxWidth().height(42.dp),
             shape = RoundedCornerShape(18.dp),
         )
+    }
+}
+
+private fun multiWeightSlotNote(font: FontItem, previewWeight: Int, weightOffset: Int): String {
+    val offsetTag = if (weightOffset != 0) "（偏移 ${formatWeightOffset(weightOffset)}）" else ""
+    val staticWeights = fontStaticWeights(font)
+    return when {
+        font.variable -> "按所选多字重自动生成$offsetTag · 当前预览：${fontWeightName(previewWeight)}"
+        staticWeights.size >= 2 -> {
+            val matched = staticWeights.minByOrNull { abs(it - previewWeight) } ?: previewWeight
+            "自动就近匹配可用 ${staticWeights.size} 档$offsetTag · 当前预览：${fontWeightName(matched)}"
+        }
+        else -> "单字重字体，各档共用 ${fontWeightName(fontFixedWeight(font))}"
     }
 }
 

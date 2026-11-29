@@ -138,7 +138,7 @@ font_validate_global() {
     fi
     _pyroot="$_module/common/python"
     FONT_CHECK_COVERAGE=$(PYTHONHOME="$_pyroot" \
-        PYTHONPATH="$_pyroot/lib/python3.14:$_pyroot/lib/python3.14/site-packages" \
+        PYTHONPATH="$_module/common:$_pyroot/lib/python3.14:$_pyroot/lib/python3.14/site-packages" \
         LD_LIBRARY_PATH="$_pyroot/lib:$_pyroot/lib/python3.14/lib-dynload${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
         "$_python" "$_checker" --brief "$_file" 2>/dev/null)
     _coverage_code=$?

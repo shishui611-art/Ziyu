@@ -44,6 +44,7 @@ from fontTools.varLib.builder import buildVarData, buildVarIdxMap
 from composite_collection_contract import collection_faces
 import composite_collection_contract
 from font_ligatures import plan_latin_ligatures
+from composite_charset import glyph_has_ink, is_invisible_codepoint
 from composite_font import LATIN_CODEPOINTS, DIGIT_CODEPOINTS, _pick_face, _progress
 import font_inventory as stock_inventory
 import font_parallel
@@ -798,13 +799,28 @@ def replace_face(font, donor, recordings, *, require_cjk=True, preserve_dependen
     mapping, counts, uncovered = {}, dict(cjk=0, latin=0, digit=0), 0
     retained_conflicts = set()
     shared_conflicts = {}
+    donor_ink_cache = {}
+    donor_lazy_gs = []
+    empty_donor_retained = 0
+
+    def donor_has_ink(gname):
+        cached = donor_ink_cache.get(gname)
+        if cached is None:
+            cached = glyph_has_ink(donor, gname, _lazy_glyph_set=donor_lazy_gs)
+            donor_ink_cache[gname] = cached
+        return cached
+
     for cp, target_name in sorted(cmap.items()):
         category = role_for(cp)
         if not category:
             continue
         source_name = source.get(cp)
-        if not source_name:
+        if not source_name or source_name == '.notdef':
             uncovered += 1
+            continue
+        if not is_invisible_codepoint(cp) and not donor_has_ink(source_name):
+            uncovered += 1
+            empty_donor_retained += 1
             continue
         if target_name in mapping and mapping[target_name] != source_name:
             previous = mapping[target_name]
@@ -852,6 +868,11 @@ def replace_face(font, donor, recordings, *, require_cjk=True, preserve_dependen
     if codepoint_filter is None:
         ligatures, source_glyphs, donor_metrics = plan_latin_ligatures(
             font, donor, mapping, source_glyphs, blocked)
+        ligatures = {
+            target_name: src_name
+            for target_name, src_name in ligatures.items()
+            if glyph_has_ink(donor, src_name, source_glyphs)
+        }
     mapping.update(ligatures)
     retained_unsafe = 0
     unsafe_details = []
@@ -870,8 +891,14 @@ def replace_face(font, donor, recordings, *, require_cjk=True, preserve_dependen
                 if getattr(font['VVAR'].table, 'TsbMap', None) is not None:
                     reasons.append('VVAR-TsbMap')
             outline_width = 0
-            if bounds is None and kind == 'glyf' and 'fvar' in font:
-                if bearing != 0:
+            if bounds is None:
+                if reverse_cmap is None:
+                    reverse_cmap = {}
+                    for codepoint, glyph_name in cmap.items():
+                        reverse_cmap.setdefault(glyph_name, []).append(codepoint)
+                if any(not is_invisible_codepoint(cp) for cp in reverse_cmap.get(name, ())):
+                    reasons.append('empty-donor-outline')
+                if kind == 'glyf' and 'fvar' in font and bearing != 0:
                     reasons.append('empty-glyph-bearing')
             if bounds is not None:
                 x0, y0, x1, y1 = transformed_bounds(bounds)
@@ -1160,6 +1187,7 @@ def replace_face(font, donor, recordings, *, require_cjk=True, preserve_dependen
     return {'mode': 'compiled', 'replaced': counts, 'uncovered': uncovered,
             'outlineEngine': native_report,
             'retainedUnsafeSlots': retained_unsafe,
+            'retainedEmptyDonorSlots': empty_donor_retained,
             'retainedUnsafeGlyphs': unsafe_details,
             'retainedConversionSlots': len(conversion_retained),
             'retainedSharedSlots': retained_shared,

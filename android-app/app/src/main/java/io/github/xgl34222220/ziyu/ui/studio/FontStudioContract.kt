@@ -5,6 +5,7 @@ import io.github.xgl34222220.ziyu.Alpha15FeatureViewModel
 import io.github.xgl34222220.ziyu.CoverageProbeState
 import io.github.xgl34222220.ziyu.FontItem
 import io.github.xgl34222220.ziyu.ZiyuViewModel
+import io.github.xgl34222220.ziyu.MIX_DEFAULT_MULTI_WEIGHTS
 import io.github.xgl34222220.ziyu.MixSlot
 import io.github.xgl34222220.ziyu.ui.font.directApplyFontId
 import io.github.xgl34222220.ziyu.ui.font.selectedAxes
@@ -20,6 +21,7 @@ internal data class StudioSlotUiState(
     val font: FontItem? = null,
     val weight: Int = 400,
     val axes: Map<String, Float> = emptyMap(),
+    val weightOffset: Int = 0,
 )
 
 @Immutable
@@ -39,6 +41,12 @@ internal data class FontStudioUiState(
     val latinSize: Int = 0,
     val latinOffset: Int = 0,
     val manualTuneSupported: Boolean = false,
+    val multiWeightEnabled: Boolean = false,
+    val targetWeights: List<Int> = MIX_DEFAULT_MULTI_WEIGHTS,
+    val latinWeightOffset: Int = 0,
+    val digitWeightOffset: Int = 0,
+    val previewWeight: Int = 400,
+    val multiWeightSupported: Boolean = false,
 )
 
 @Immutable
@@ -53,6 +61,11 @@ internal data class FontStudioActions(
     val applyDirect: (String) -> Unit,
     val cancel: () -> Unit = {},
     val updateTune: (Int, Int) -> Unit = { _, _ -> },
+    val setMultiWeightEnabled: (Boolean) -> Unit = {},
+    val toggleTargetWeight: (Int) -> Unit = {},
+    val setTargetWeights: (List<Int>) -> Unit = {},
+    val updateWeightOffsets: (Int, Int) -> Unit = { _, _ -> },
+    val setPreviewWeight: (Int) -> Unit = {},
     val applyProfile: (StudioProfile) -> String?,
 )
 
@@ -65,14 +78,32 @@ internal fun ZiyuViewModel.toFontStudioUiState(features: Alpha15FeatureViewModel
         sample: String,
     ): StudioSlotUiState {
         val fontId = selectedFontId(current, slot)
+        val slotOffset = when (slot) {
+            MixSlot.Cjk -> 0
+            MixSlot.Latin -> current.latinWeightOffset
+            MixSlot.Digit -> current.digitWeightOffset
+        }
+        val baseWeight = selectedWeight(current, slot)
+        val baseAxes = selectedAxes(current, slot)
+        val effectiveWeight = if (current.multiWeightEnabled) {
+            (current.previewWeight + slotOffset).coerceIn(100, 900)
+        } else {
+            baseWeight
+        }
+        val effectiveAxes = if (current.multiWeightEnabled) {
+            baseAxes + ("wght" to effectiveWeight.toFloat())
+        } else {
+            baseAxes
+        }
         return StudioSlotUiState(
             slot = slot,
             title = title,
             subtitle = subtitle,
             sample = sample,
             font = fonts.firstOrNull { it.id == fontId },
-            weight = selectedWeight(current, slot),
-            axes = selectedAxes(current, slot),
+            weight = effectiveWeight,
+            axes = effectiveAxes,
+            weightOffset = if (current.multiWeightEnabled) slotOffset else 0,
         )
     }
 
@@ -97,5 +128,11 @@ internal fun ZiyuViewModel.toFontStudioUiState(features: Alpha15FeatureViewModel
         latinSize = current.latinSize,
         latinOffset = current.latinOffset,
         manualTuneSupported = current.manualTuneSupported,
+        multiWeightEnabled = current.multiWeightEnabled,
+        targetWeights = current.targetWeights,
+        latinWeightOffset = current.latinWeightOffset,
+        digitWeightOffset = current.digitWeightOffset,
+        previewWeight = current.previewWeight,
+        multiWeightSupported = current.multiWeightSupported,
     )
 }

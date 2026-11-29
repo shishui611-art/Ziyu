@@ -117,9 +117,11 @@ private fun FontStudioPageNative(
             item { NativeStudioNotice(state.error, error = true) }
         }
 
+        item(key = "multi_weight") { StudioMultiWeightCard(state, actions) }
+
         state.slots.forEach { slotState ->
             item(key = slotState.slot.name) {
-                StudioSlotEditorCard(slotState, state.busy || state.operationBusy, actions)
+                StudioSlotEditorCard(slotState, state.busy || state.operationBusy, actions, state.multiWeightEnabled)
             }
         }
         item { StudioLatinTuneControls(state, actions) }
@@ -340,6 +342,7 @@ private fun NativeFinalAction(state: FontStudioUiState, actions: FontStudioActio
                     )
                     Text(
                         if (direct != null) "三个部分使用同一款字体，可直接应用。"
+                        else if (state.multiWeightEnabled) "按所选 ${state.targetWeights.size} 个字重生成组合，保存到字体库并预览。"
                         else "按所选字重生成组合，保存到字体库并预览。",
                         color = tokens.textSecondary,
                         fontSize = 12.sp,

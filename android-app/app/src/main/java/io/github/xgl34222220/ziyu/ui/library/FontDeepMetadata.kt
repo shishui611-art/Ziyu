@@ -14,6 +14,14 @@ internal data class FontDeepMetadata(
     val languages: Set<String> = emptySet(),
     val applicationLanguages: List<String> = emptyList(),
     val applicationMode: String = "",
+    val colorFont: Boolean = false,
+    val cjkPercent: Int? = null,
+    val punctPercent: Int? = null,
+    val kanaPercent: Int? = null,
+    val latinPercent: Int? = null,
+    val digitPercent: Int? = null,
+    val hasLatin: Boolean = false,
+    val hasDigit: Boolean = false,
 )
 
 internal suspend fun loadFontDeepMetadata(font: FontItem): FontDeepMetadata {
@@ -78,6 +86,28 @@ internal fun formatFontDeepMetadata(data: JSONObject, fallbackName: String): Fon
                 .append(if (roleLabels.isEmpty()) "不满足完整角色门禁" else roleLabels.joinToString("、"))
                 .append('\n')
 
+            val color = face.optJSONObject("color")
+            if (color?.optBoolean("isColor") == true) {
+                val colorTables = color.optJSONArray("colorTables")
+                val tableNames = List(colorTables?.length() ?: 0) { colorTables!!.optString(it) }
+                    .filter { it.isNotBlank() }
+                    .joinToString(" / ")
+                val colorGlyphs = color.optInt("colorGlyphCount", 0)
+                val palettes = color.optInt("paletteCount", 0)
+                val details = buildList {
+                    if (tableNames.isNotBlank()) add(tableNames)
+                    if (colorGlyphs > 0) add("$colorGlyphs 个彩色字形")
+                    if (palettes > 0) add("$palettes 套调色板")
+                }
+                append("  彩色字形：")
+                    .append(if (details.isEmpty()) "支持" else details.joinToString(" · "))
+                    .append('\n')
+            }
+            val repairedAliases = coverage?.optInt("radicalAliasesRecoverable", 0) ?: 0
+            if (repairedAliases > 0) {
+                append("  部首映射：自动补齐 ").append(repairedAliases).append(" 个常用汉字映射\n")
+            }
+
             val axes = face.optJSONArray("axes")
             if (axes != null && axes.length() > 0) {
                 append("  可变轴：")
@@ -106,9 +136,40 @@ internal fun formatFontDeepMetadata(data: JSONObject, fallbackName: String): Fon
         }
     }
     val application = data.optJSONArray("applicationLanguages")
-    return FontDeepMetadata(title = title, text = text, languages = languages,
+    val appCoverage = data.optJSONObject("applicationCoverage")
+    val primaryCoverage = faces.optJSONObject(0)?.optJSONObject("coverage")
+    val primaryRoles = primaryCoverage?.optJSONObject("roles")
+    fun probePct(obj: JSONObject?, key: String): Int? {
+        val probe = obj?.optJSONObject(key) ?: return null
+        val req = probe.optInt("required", 0)
+        if (req <= 0) return null
+        return ((probe.optInt("present", 0) * 100.0) / req).toInt().coerceIn(0, 100)
+    }
+    fun covInt(key: String): Int? =
+        if (appCoverage != null && appCoverage.has(key) && !appCoverage.isNull(key)) {
+            appCoverage.optInt(key, -1).takeIf { it in 0..100 }
+        } else null
+    val cjkPct = covInt("cjk") ?: probePct(primaryCoverage, "cjkProbe")
+    val punctPct = covInt("punctuation") ?: probePct(primaryCoverage, "punctProbe")
+    val kanaPct = probePct(primaryCoverage, "kanaProbe")
+        ?: if ("japanese" in languages) 100 else null
+    val latinPct = covInt("latin") ?: probePct(primaryCoverage, "latinProbe")
+    val digitPct = covInt("digits") ?: probePct(primaryCoverage, "digitProbe")
+    return FontDeepMetadata(
+        title = title,
+        text = text,
+        languages = languages,
         applicationMode = data.optString("applicationMode"),
-        applicationLanguages = List(application?.length() ?: 0) { application!!.optString(it) })
+        applicationLanguages = List(application?.length() ?: 0) { application!!.optString(it) },
+        colorFont = data.optBoolean("colorFont", false),
+        cjkPercent = cjkPct,
+        punctPercent = punctPct,
+        kanaPercent = kanaPct,
+        latinPercent = latinPct,
+        digitPercent = digitPct,
+        hasLatin = primaryRoles?.optBoolean("latin") == true || (latinPct ?: 0) >= 80,
+        hasDigit = primaryRoles?.optBoolean("digit") == true || (digitPct ?: 0) >= 80,
+    )
 }
 
 private fun firstMetadataJson(raw: String): JSONObject {

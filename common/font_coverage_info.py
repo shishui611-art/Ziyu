@@ -8,6 +8,11 @@ from pathlib import Path
 
 from fontTools.ttLib import TTCollection, TTFont
 
+try:
+    import font_color_compat as _color_compat
+except ImportError:
+    _color_compat = None
+
 LATIN_BASIC = [*range(ord('A'), ord('Z') + 1), *range(ord('a'), ord('z') + 1)]
 DIGIT = list(range(ord('0'), ord('9') + 1))
 PUNCTUATION_TEXT = '，。！？；：、（）【】《》“”‘’…—,.!?;:()[]{}<>+-=*/_%@#&'
@@ -56,20 +61,26 @@ def missing_text(cmap: set[int], text: str, limit: int = 48) -> str:
     return ''.join(missing)
 
 
+def _face_cmap(font: TTFont) -> set[int]:
+    if _color_compat is not None:
+        return set(_color_compat.effective_cmap(font).keys())
+    return set((font.getBestCmap() or {}).keys())
+
+
 def load_best_cmap(path: Path) -> tuple[set[int], int, int]:
     with path.open('rb') as stream:
         magic = stream.read(4)
     if magic == b'ttcf':
         collection = TTCollection(str(path), lazy=True)
         try:
-            candidates = [(set((font.getBestCmap() or {}).keys()), index) for index, font in enumerate(collection.fonts)]
+            candidates = [(_face_cmap(font), index) for index, font in enumerate(collection.fonts)]
             cmap, index = max(candidates, key=lambda item: len(item[0]), default=(set(), -1))
             return cmap, index, len(collection.fonts)
         finally:
             collection.close()
     font = TTFont(str(path), lazy=True, recalcTimestamp=False)
     try:
-        return set((font.getBestCmap() or {}).keys()), 0, 1
+        return _face_cmap(font), 0, 1
     finally:
         font.close()
 

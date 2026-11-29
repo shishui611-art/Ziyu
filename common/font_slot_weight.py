@@ -112,9 +112,9 @@ def prepare(source: Path, output: Path, weight: int, keep_variable: bool,
                 native, repaired_info, recovered = repair_and_instance(font, source, face, limits, 'cjk', check_mix_cancellation)
                 if native is not None:
                     engine = repaired_info
-            if native is None and 'SVG ' in font:
-                # Preserve the old SVG behavior if the verified native route is unavailable.
-                report.update(weightAction='svg-variable-preserved', weightFallback=original != weight, instancing=engine)
+            if native is None and any(tag in font for tag in ('SVG ', 'CBDT', 'CBLC', 'sbix')):
+                # Preserve SVG/bitmap color tables if the verified native route is unavailable.
+                report.update(weightAction='color-variable-preserved', weightFallback=original != weight, instancing=engine)
                 if collection:
                     font.save(output, reorderTables=False)
                     return output, report

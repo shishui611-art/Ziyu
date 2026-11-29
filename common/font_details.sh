@@ -42,7 +42,7 @@ done
     exit 0
 }
 export PYTHONHOME="$PYROOT"
-export PYTHONPATH="$PYROOT/lib/python3.14:$PYROOT/lib/python3.14/site-packages"
+export PYTHONPATH="$MODDIR/common:$PYROOT/lib/python3.14:$PYROOT/lib/python3.14/site-packages"
 export LD_LIBRARY_PATH="$PYROOT/lib:$PYROOT/lib/python3.14/lib-dynload${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 "$PYBIN" "$INSPECTOR" "$source_file"
 exit 0

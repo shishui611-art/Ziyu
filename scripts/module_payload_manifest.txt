@@ -39,6 +39,7 @@ common/font_parallel.py
 common/app_read_batch.py
 common/physical_payload_hashes.py
 common/composite_font.py
+common/composite_charset.py
 common/font_ligatures.py
 common/composite_tune.sh
 common/device_font_boot_verify.sh
@@ -80,6 +81,7 @@ common/font_config_runtime.sh
 common/font_config_targets.py
 common/font_config_weights.sh
 common/font_coverage.py
+common/font_color_compat.py
 common/font_script_support.py
 common/font_default_restore.py
 licenses/Ziyu-script-font-support.json

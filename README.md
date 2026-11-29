@@ -6,7 +6,7 @@
 
 适用于 **Magisk · KernelSU · SukiSU Ultra · APatch**
 
-[![Release](https://img.shields.io/badge/version-v1.6.0-blue)](https://github.com/shishui611-art/Ziyu/releases)
+[![Release](https://img.shields.io/badge/version-v1.7.0-blue)](https://github.com/shishui611-art/Ziyu/releases)
 [![Build](https://github.com/shishui611-art/Ziyu/actions/workflows/build.yml/badge.svg)](https://github.com/shishui611-art/Ziyu/actions/workflows/build.yml)
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-orange)](LICENSE)
 
@@ -25,8 +25,8 @@
 
 ## 核心功能
 
-- **全局与复合字体**：可单选一款字体全局应用，也可在「组合」页分别指定中文、英文、数字字体与字重/可变轴，自动合入原厂字库结构并保留防裁切连续字重。
-- **日韩字体与 Emoji 独立管理**：字体库支持导入静态日文/韩文字体按语言局部替换；「设置 → 字体工具 → Emoji 管理」可单独导入、预览、应用或恢复彩色 Emoji，与文字字体互不影响。
+- **全局、多字重组合与彩色字体**：可单选字体全局应用（含矢量 `COLR`/`CPAL`/`SVG` 彩色文字字体与部首映射自动补齐），也可在「组合」页分别指定中文、英文、数字字体与单字重/多字重（100–900）偏移，自动保护复合字形与符号覆盖并保留防裁切连续字重。
+- **在线开源字体库与 Emoji 独立分栏**：字体库顶部集成「本地字体 / Emoji 字体 / 在线字体库」三栏；在线库支持多列画廊、古诗词单行样张、多条国内 GitHub 加速选路与校验后一键导入应用；Emoji 分栏支持独立导入、彩色预览、应用与恢复。
 - **多格式导入与字库预览**：支持 TTF、OTF、TTC、可变字体、WOFF/WOFF2、字体模块 ZIP 与 `.mtz` 字体包，并提供基于酷安 53620096 语料的分类预览及 TTF 导出。
 - **多种挂载方式与软重启**：支持自动挂载（元模块 / 管理器内置后端）、字域自挂载、Magic Mount 与 OverlayFS；兼容 FinaSU 内置 VFS 的环境支持在重启弹窗选择内核软重启，同时保留普通重启。
 - **外观、主题商店与图标自定义**：内置 Material、Miuix、COUI 三套原生界面风格；主题商店支持多镜像自动选路、离线下载与试用；支持 v6 动态壁纸（MP4 / WebP）、4 套内置桌面图标、单图/ZIP 图标包快捷方式及自定义底栏图标。
@@ -42,7 +42,7 @@
 ```
 
 - **App 包名**：`io.github.shishui611_art.ziyu`（正式版与正式签名 Debug 版共享包名与证书，可直接覆盖保留数据）。
-- **版本规则**：`module.prop` 为模块与 App 唯一版本来源，`versionCode = major*10000 + minor*1000 + patch`（如 `v1.6.0` 对应 `16000`）。
+- **版本规则**：`module.prop` 为模块与 App 唯一版本来源，`versionCode = major*10000 + minor*1000 + patch`（如 `v1.7.0` 对应 `17000`）。
 
 ## 文档导航
 

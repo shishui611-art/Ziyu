@@ -47,13 +47,16 @@ fi
 _self_root="${ZIYU_SELF_MOUNT_STATE_ROOT:-$(ziyu_live_work_root)}"
 [ -n "$_self_root" ] || _self_root=/data/adb/ziyu/self-mount
 
-_boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '\r\n')
+_boot="${ZIYU_TEST_BOOT_ID:-$(cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '\r\n')}"
 [ -n "$_boot" ] || exit 1
 _state="$MODDIR/config/mount-backend.conf"
 _stage="$MODDIR/config/temporary-root-soft-reboot.conf"
 _state_boot=$(sed -n 's/^boot_id=//p' "$_state" 2>/dev/null | head -n1)
 _backend=$(sed -n 's/^active_backend=//p' "$_state" 2>/dev/null | head -n1)
 _provider=$(sed -n 's/^provider_id=//p' "$_state" 2>/dev/null | head -n1)
+_state_meta_ready=$(sed -n 's/^meta_ready=//p' "$_state" 2>/dev/null | head -n1)
+_state_nm_usable=$(sed -n 's/^nomount_kernel_usable=//p' "$_state" 2>/dev/null | head -n1)
+_state_meta_result=$(sed -n 's/^meta_result=//p' "$_state" 2>/dev/null | head -n1)
 
 _soft_fail() {
     printf 'boot_id=%s\nstate=failed\nreason=%s\n' "$_boot" "$1" > "$_stage"
@@ -115,9 +118,10 @@ _soft_module_mount_remains() {
 
 # Backend metadata and the private ledger can disappear during a module
 # upgrade. Check the selected provider as well, even for default text/Emoji.
-_soft_meta=$(readlink -f /data/adb/metamodule 2>/dev/null)
+_soft_meta_root="${ZIYU_META_DETECT_ROOT:-/data/adb}"
+_soft_meta=$(readlink -f "$_soft_meta_root/metamodule" 2>/dev/null)
 case "$_soft_meta" in
-    /data/adb/modules/*)
+    "$_soft_meta_root"/modules/*)
         if [ ! -e "$_soft_meta/disable" ] && [ ! -e "$_soft_meta/remove" ]; then
             _soft_meta_id=$(sed -n 's/^id=//p' "$_soft_meta/module.prop" 2>/dev/null | head -n1 | tr -d '\r')
             case "$_soft_meta_id" in
@@ -130,6 +134,27 @@ case "$_soft_meta" in
         fi
         ;;
 esac
+_soft_nomount_kernel_absent_this_boot() {
+    # Fail-closed guard: only skip NoMount rule cleanup when current-boot state
+    # proves NoMount never became ready/usable, no Ziyu NoMount ledger exists,
+    # active_backend is not external, AND a live kernel probe still fails now.
+    [ ! -e "$MODDIR/.ziyu-state/nomount-rules.current" ] || return 1
+    [ -n "$_boot" ] && [ "$_state_boot" = "$_boot" ] || return 1
+    [ "$_backend" != external ] || return 1
+    [ "$_state_meta_ready" = 0 ] && [ "$_state_nm_usable" = 0 ] || return 1
+    case "$_state_meta_result" in
+        not-selected|failed|unavailable|not-run|skipped) ;;
+        *) return 1 ;;
+    esac
+    if ! type ziyu_nomount_kernel_probe >/dev/null 2>&1; then
+        . "$MODDIR/common/meta_mount_detection.sh" || return 1
+    fi
+    _soft_nm_cli=$(_lnm_cli "$MODDIR" 2>/dev/null) || _soft_nm_cli=''
+    if [ -n "$_soft_nm_cli" ] && ziyu_nomount_kernel_probe "$_soft_nm_cli"; then
+        return 1
+    fi
+    return 0
+}
 if [ "$_provider" = nomount ] || [ -e "$MODDIR/.ziyu-state/nomount-rules.current" ]; then
     . "$MODDIR/common/mount_nomount_backend.sh" || _soft_fail 'nomount-cleanup-check-unavailable'
     # KernelSU runs this stage before `stop`. Defer NoMount writes until the
@@ -142,18 +167,24 @@ if [ "$_provider" = nomount ] || [ -e "$MODDIR/.ziyu-state/nomount-rules.current
     fi
     ziyu_nomount_reload_window_ready || _soft_fail 'nomount-cleanup-window-not-quiescent'
     # Rescue and provider pairs share the font-transaction lock in this stage.
-    ziyu_nomount_provider_reload_cleanup "$MODDIR" || \
+    if ziyu_nomount_provider_reload_cleanup "$MODDIR"; then
+        _nomount_rules=$(ziyu_nomount_module_rules_state "$MODDIR") || \
+            _soft_fail 'nomount-live-rule-state-unknown'
+        case "$_nomount_rules" in
+            absent)
+                printf '[TEMP-ROOT] NoMount has no live rule referencing Ziyu payload\n' \
+                    >> "$MODDIR/logs/mount-backend.log"
+                ;;
+            present) _soft_fail 'nomount-still-routes-ziyu-payload' ;;
+            *) _soft_fail 'nomount-live-rule-state-invalid' ;;
+        esac
+    elif _soft_nomount_kernel_absent_this_boot; then
+        rm -f "$MODDIR/.ziyu-state/nomount-provider-reload.plan" 2>/dev/null || true
+        printf '[TEMP-ROOT] NoMount kernel API unavailable throughout this boot (active_backend=%s); skipping NoMount rule cleanup\n' \
+            "${_backend:-none}" >> "$MODDIR/logs/mount-backend.log"
+    else
         _soft_fail 'nomount-provider-owned-rule-cleanup-unconfirmed'
-    _nomount_rules=$(ziyu_nomount_module_rules_state "$MODDIR") || \
-        _soft_fail 'nomount-live-rule-state-unknown'
-    case "$_nomount_rules" in
-        absent)
-            printf '[TEMP-ROOT] NoMount has no live rule referencing Ziyu payload\n' \
-                >> "$MODDIR/logs/mount-backend.log"
-            ;;
-        present) _soft_fail 'nomount-still-routes-ziyu-payload' ;;
-        *) _soft_fail 'nomount-live-rule-state-invalid' ;;
-    esac
+    fi
 fi
 
 MODDIR="$MODDIR" sh "$MODDIR/common/font_live_switch.sh" retire || _soft_fail 'live-font-retirement-unconfirmed'

@@ -56,6 +56,7 @@ internal class FontIndexStore(context: Context) {
                             cjkSourceName = item.optString("cjkSourceName", ""),
                             latinSourceName = item.optString("latinSourceName", ""),
                             digitSourceName = item.optString("digitSourceName", ""),
+                            color = item.optBoolean("color", false),
                         ),
                     )
                 }
@@ -94,7 +95,8 @@ internal class FontIndexStore(context: Context) {
                                 .put("combination", font.combination)
                                 .put("cjkSourceName", font.cjkSourceName)
                                 .put("latinSourceName", font.latinSourceName)
-                                .put("digitSourceName", font.digitSourceName),
+                                .put("digitSourceName", font.digitSourceName)
+                                .put("color", font.color),
                         )
                     }
                 },
@@ -118,6 +120,6 @@ internal class FontIndexStore(context: Context) {
     }
 
     private companion object {
-        const val SCHEMA_VERSION = 4
+        const val SCHEMA_VERSION = 5
     }
 }

@@ -38,6 +38,7 @@ done
 [ ! -f "$ROOT/common/wechat_xweb_bridge" ] || sh -n "$ROOT/common/wechat_xweb_bridge"
 python3 -m py_compile \
   "$ROOT/common/composite_font.py" \
+  "$ROOT/common/composite_charset.py" \
   "$ROOT/common/font_ligatures.py" \
   "$ROOT/common/font_native_cff.py" \
   "$ROOT/common/font_space_compat.py" \
@@ -46,6 +47,7 @@ python3 -m py_compile \
   "$ROOT/common/mix_library.py" "$ROOT/common/font_structure.py" "$ROOT/scripts/small_digit_font_test.py" \
   "$ROOT/common/font_metrics_normalize.py" \
   "$ROOT/common/font_coverage.py" \
+  "$ROOT/common/font_color_compat.py" \
   "$ROOT/common/device_font_process_audit.py" \
   "$ROOT/common/font_coverage_locator.py" \
   "$ROOT/common/font_axis_info.py" \

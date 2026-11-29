@@ -15,6 +15,11 @@ import re
 import sys
 import unicodedata
 
+try:
+    import font_color_compat as _color_compat
+except ImportError:
+    _color_compat = None
+
 
 def identity(path):
     value = Path(path).stat()
@@ -35,22 +40,34 @@ class CoverageGuard:
     def __init__(self):
         self.profiles = {}
 
-    def profile(self, path):
+    def profile(self, path, *, is_source=False):
         from fontTools.ttLib import TTFont
         path = Path(path)
         before = identity(path)
         # Paths participate in the key: providers can virtualize inode numbers.
-        key = (str(path), before)
+        key = (str(path), before, bool(is_source))
         if key in self.profiles:
             return self.profiles[key]
         with path.open('rb') as stream:
             if stream.read(4) == b'ttcf':
                 raise ValueError('字体集合保留原文件')
         with TTFont(path, lazy=True, recalcTimestamp=False) as font:
-            if any(tag in font for tag in ('COLR', 'CBDT', 'sbix', 'SVG ')):
+            if is_source:
+                if any(tag in font for tag in ('CBDT', 'CBLC', 'sbix')):
+                    raise ValueError('彩色位图字体保留原文件')
+                if any(tag in font for tag in ('COLR', 'SVG ')) and not any(
+                    tag in font for tag in ('glyf', 'CFF ', 'CFF2')
+                ):
+                    raise ValueError('缺少矢量文字轮廓的彩色字体保留原文件')
+            elif any(tag in font for tag in ('COLR', 'CPAL', 'CBDT', 'CBLC', 'sbix', 'SVG ')):
                 raise ValueError('彩色字体保留原文件')
             glyphs = set(font.getGlyphOrder()) - {'.notdef'}
-            points = frozenset(cp for cp, glyph in (font.getBestCmap() or {}).items()
+            raw_cmap = (
+                _color_compat.effective_cmap(font)
+                if is_source and _color_compat is not None
+                else (font.getBestCmap() or {})
+            )
+            points = frozenset(cp for cp, glyph in raw_cmap.items()
                                if glyph in glyphs)
             if not points:
                 raise ValueError('字体没有可用字符映射')
@@ -89,7 +106,8 @@ class CoverageGuard:
         return result
 
     def check(self, source, target, *, allow_missing=False):
-        donor, original = self.profile(source), self.profile(target)
+        donor = self.profile(source, is_source=True)
+        original = self.profile(target, is_source=False)
         if not allow_missing:
             required = {cp for cp in original.points
                         if unicodedata.category(chr(cp))[0] in ('L', 'M', 'N')}

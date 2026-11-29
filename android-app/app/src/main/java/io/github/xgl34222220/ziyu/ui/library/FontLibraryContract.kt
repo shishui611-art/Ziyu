@@ -60,6 +60,7 @@ internal data class FontLibraryActions(
     val setFilter: (FontLibraryFilter) -> Unit = {},
     val setSort: (FontLibrarySort) -> Unit = {},
     val preview: (FontItem) -> Unit = {},
+    val onOnlineFontImported: (fontId: String, displayName: String, supportsCjk: Boolean, applyAfter: Boolean) -> Unit = { _, _, _, _ -> },
 )
 
 internal fun FontLibraryUiState.forDisplay(

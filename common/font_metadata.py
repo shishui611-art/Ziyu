@@ -10,10 +10,16 @@ from typing import Any
 
 from fontTools.ttLib import TTCollection, TTFont
 
+try:
+    import font_color_compat as _color_compat
+except ImportError:
+    _color_compat = None
+
 CJK_PROBES = tuple(map(ord, "中文字体系统默认洛书汉字国一的。"))
 LATIN_PROBES = tuple(map(ord, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"))
 DIGIT_PROBES = tuple(map(ord, "0123456789"))
 PUNCT_PROBES = tuple(map(ord, "，。！？；：（）,.!?;:()[]+-/%"))
+KANA_PROBES = tuple(map(ord, "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほアイウエオカキクケコ"))
 
 
 def sha256(path: Path) -> str:
@@ -115,11 +121,20 @@ def hit_count(cmap: dict[int, str], probes: tuple[int, ...]) -> int:
 
 def coverage(font: TTFont) -> dict[str, Any]:
     from font_coverage import script_languages
-    cmap = font.getBestCmap() or {}
+    raw_cmap = font.getBestCmap() or {}
+    if _color_compat is not None:
+        aliases = _color_compat.missing_radical_aliases(raw_cmap)
+        cmap = dict(raw_cmap)
+        cmap.update(aliases)
+        alias_count = len(aliases)
+    else:
+        cmap = raw_cmap
+        alias_count = 0
     cjk_hits = hit_count(cmap, CJK_PROBES)
     latin_hits = hit_count(cmap, LATIN_PROBES)
     digit_hits = hit_count(cmap, DIGIT_PROBES)
     punct_hits = hit_count(cmap, PUNCT_PROBES)
+    kana_hits = hit_count(cmap, KANA_PROBES)
     cjk_count = sum(
         1
         for codepoint in cmap
@@ -132,10 +147,12 @@ def coverage(font: TTFont) -> dict[str, Any]:
         "codepoints": len(cmap),
         "scriptLanguages": script_languages(set(cmap)),
         "cjkCount": cjk_count,
+        "radicalAliasesRecoverable": alias_count,
         "cjkProbe": {"present": cjk_hits, "required": len(CJK_PROBES)},
         "latinProbe": {"present": latin_hits, "required": len(LATIN_PROBES)},
         "digitProbe": {"present": digit_hits, "required": len(DIGIT_PROBES)},
         "punctProbe": {"present": punct_hits, "required": len(PUNCT_PROBES)},
+        "kanaProbe": {"present": kana_hits, "required": len(KANA_PROBES)},
         "roles": {
             "cjk": cjk_hits == len(CJK_PROBES) and latin_hits == len(LATIN_PROBES) and digit_hits == len(DIGIT_PROBES),
             "latin": latin_hits == len(LATIN_PROBES),
@@ -151,6 +168,11 @@ def inspect_face(path: Path, file_hash: str, index: int) -> dict[str, Any]:
     font = TTFont(str(path), **kwargs)
     try:
         face_axes = axes(font)
+        color_info = (
+            _color_compat.color_summary(font)
+            if _color_compat is not None
+            else {"isColor": False, "colorKind": "none", "colorTables": [], "colorGlyphCount": 0, "paletteCount": 0, "colrVersion": None, "textCapable": False}
+        )
         return {
             "uid": f"sha256:{file_hash}:face:{index}",
             "faceIndex": index,
@@ -162,6 +184,7 @@ def inspect_face(path: Path, file_hash: str, index: int) -> dict[str, Any]:
             "weight": os2_weight(font),
             "italic": italic(font),
             "variable": bool(face_axes),
+            "color": color_info,
             "axes": face_axes,
             "coverage": coverage(font),
             "glyphs": int(font["maxp"].numGlyphs) if "maxp" in font else 0,
@@ -178,6 +201,7 @@ def inspect(path: Path) -> dict[str, Any]:
     count = face_count(path)
     from font_coverage import inspect as inspect_application_coverage
     application = inspect_application_coverage(path)
+    faces = [inspect_face(path, file_hash, index) for index in range(count)]
     return {
         "status": "ok",
         "data": {
@@ -187,9 +211,11 @@ def inspect(path: Path) -> dict[str, Any]:
             "bytes": path.stat().st_size,
             "faceCount": count,
             "collection": count > 1,
+            "colorFont": any(bool(face.get("color", {}).get("isColor")) for face in faces),
             "applicationLanguages": application['scriptLanguages'],
             "applicationMode": application['applicationMode'],
-            "faces": [inspect_face(path, file_hash, index) for index in range(count)],
+            "applicationCoverage": application.get('coverage', {}),
+            "faces": faces,
         },
     }
 

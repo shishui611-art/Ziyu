@@ -35,7 +35,7 @@ internal fun fontPreviewWeight(font: FontItem): Int {
     }
 }
 
-internal fun fontCapabilityLabel(font: FontItem): String {
+internal fun fontCapabilityLabel(font: FontItem, colorFont: Boolean = font.color): String {
     val weights = fontStaticWeights(font)
     val capability = when {
         font.variable -> "可变字重"
@@ -44,7 +44,11 @@ internal fun fontCapabilityLabel(font: FontItem): String {
     }
     // 卡片标题与能力标签位于同一行。完整字重列表已经由下方字重控件展示，
     // 此处必须保持紧凑，避免长标签先占满 Row 后把标题挤成单字竖排。
-    return if (font.supportsCjk) capability else "拉丁 · $capability"
+    val prefix = buildList {
+        if (colorFont) add("彩色")
+        if (!font.supportsCjk) add("拉丁")
+    }
+    return if (prefix.isEmpty()) capability else "${prefix.joinToString(" · ")} · $capability"
 }
 
 internal fun fontCombinationSourceSummary(font: FontItem): String {

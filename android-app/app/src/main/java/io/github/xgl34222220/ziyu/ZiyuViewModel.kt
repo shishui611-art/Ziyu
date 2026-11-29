@@ -163,6 +163,7 @@ internal data class FontItem(
     val cjkSourceName: String = "",
     val latinSourceName: String = "",
     val digitSourceName: String = "",
+    val color: Boolean = false,
 ) {
     val weightLabel: String
         get() = when {
@@ -189,6 +190,9 @@ internal enum class MixSlot { Cjk, Latin, Digit }
 
 internal const val MIX_LATIN_SIZE_LIMIT = 15
 internal const val MIX_LATIN_OFFSET_LIMIT = 10
+internal const val MIX_WEIGHT_OFFSET_LIMIT = 200
+internal val MIX_STANDARD_WEIGHTS = listOf(100, 200, 300, 400, 500, 600, 700, 800, 900)
+internal val MIX_DEFAULT_MULTI_WEIGHTS = listOf(300, 400, 500, 700)
 
 internal data class MixState(
     val loading: Boolean = false,
@@ -204,6 +208,12 @@ internal data class MixState(
     val latinSize: Int = 0,
     val latinOffset: Int = 0,
     val manualTuneSupported: Boolean = false,
+    val multiWeightEnabled: Boolean = false,
+    val targetWeights: List<Int> = MIX_DEFAULT_MULTI_WEIGHTS,
+    val latinWeightOffset: Int = 0,
+    val digitWeightOffset: Int = 0,
+    val previewWeight: Int = 400,
+    val multiWeightSupported: Boolean = false,
     val enabled: Boolean = false,
     val busy: Boolean = false,
     val taskId: String = "",
@@ -1035,12 +1045,17 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
                         loading = false,
                         enabled = data.optBoolean("enabled", false),
                         manualTuneSupported = data.optBoolean("manualTuneSupported", false),
+                        multiWeightSupported = data.optBoolean("multiWeightSupported", false),
                     )
                     return@launch
                 }
                 val cjkWeight = data.optInt("cjkWeight", mixState.cjkWeight).coerceIn(1, 1000)
                 val latinWeight = data.optInt("latinWeight", mixState.latinWeight).coerceIn(1, 1000)
                 val digitWeight = data.optInt("digitWeight", mixState.digitWeight).coerceIn(1, 1000)
+                val parsedTargetWeights = parseTargetWeights(data.optString("targetWeights"))
+                val remoteMultiWeight = parsedTargetWeights.size >= 2
+                val restoredWeights = if (remoteMultiWeight) parsedTargetWeights else mixState.targetWeights
+                val restoredPreviewWeight = restoredWeights.minByOrNull { kotlin.math.abs(it - 400) } ?: 400
                 mixState = mixState.copy(
                     loading = false,
                     enabled = data.optBoolean("enabled", false),
@@ -1054,6 +1069,12 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
                     latinAxes = parseAxes(data.optString("latinAxes"), latinWeight),
                     digitAxes = parseAxes(data.optString("digitAxes"), digitWeight),
                     manualTuneSupported = data.optBoolean("manualTuneSupported", false),
+                    multiWeightSupported = data.optBoolean("multiWeightSupported", false),
+                    multiWeightEnabled = remoteMultiWeight,
+                    targetWeights = restoredWeights,
+                    latinWeightOffset = data.optInt("latinWeightOffset", 0).coerceIn(-MIX_WEIGHT_OFFSET_LIMIT, MIX_WEIGHT_OFFSET_LIMIT),
+                    digitWeightOffset = data.optInt("digitWeightOffset", 0).coerceIn(-MIX_WEIGHT_OFFSET_LIMIT, MIX_WEIGHT_OFFSET_LIMIT),
+                    previewWeight = restoredPreviewWeight,
                     latinSize = (if (mixTunePrefs.contains("latinSize")) mixState.latinSize
                         else data.optInt("latinSize", 0)).coerceIn(-MIX_LATIN_SIZE_LIMIT, MIX_LATIN_SIZE_LIMIT),
                     latinOffset = (if (mixTunePrefs.contains("latinOffset")) mixState.latinOffset
@@ -1129,6 +1150,61 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
         mixTunePrefs.edit().putInt("latinSize", safeSize).putInt("latinOffset", safeOffset).apply()
     }
 
+    fun setMixMultiWeightEnabled(enabled: Boolean) {
+        if (mixState.busy || operationBusy) return
+        if (mixState.multiWeightEnabled == enabled) return
+        mixEditRevision++
+        val weights = mixState.targetWeights.takeIf { it.size >= 2 } ?: MIX_DEFAULT_MULTI_WEIGHTS
+        val preview = if (mixState.previewWeight in weights) mixState.previewWeight
+        else weights.minByOrNull { kotlin.math.abs(it - 400) } ?: 400
+        mixState = mixState.copy(
+            multiWeightEnabled = enabled,
+            targetWeights = weights,
+            previewWeight = preview,
+            error = "",
+        )
+    }
+
+    fun toggleMixTargetWeight(weight: Int) {
+        if (mixState.busy || operationBusy) return
+        if (weight !in MIX_STANDARD_WEIGHTS) return
+        val current = mixState.targetWeights
+        val next = if (weight in current) {
+            if (current.size <= 2) return
+            current - weight
+        } else {
+            (current + weight).distinct().sorted()
+        }
+        mixEditRevision++
+        val nextPreview = if (mixState.previewWeight in next) mixState.previewWeight
+        else next.minByOrNull { kotlin.math.abs(it - 400) } ?: next.first()
+        mixState = mixState.copy(targetWeights = next, previewWeight = nextPreview, error = "")
+    }
+
+    fun setMixTargetWeights(weights: List<Int>) {
+        if (mixState.busy || operationBusy) return
+        val clean = weights.filter { it in MIX_STANDARD_WEIGHTS }.distinct().sorted()
+        if (clean.size < 2) return
+        mixEditRevision++
+        val nextPreview = if (mixState.previewWeight in clean) mixState.previewWeight
+        else clean.minByOrNull { kotlin.math.abs(it - 400) } ?: clean.first()
+        mixState = mixState.copy(targetWeights = clean, previewWeight = nextPreview, error = "")
+    }
+
+    fun setMixWeightOffsets(latinOffset: Int, digitOffset: Int) {
+        if (mixState.busy || operationBusy) return
+        val safeLatin = latinOffset.coerceIn(-MIX_WEIGHT_OFFSET_LIMIT, MIX_WEIGHT_OFFSET_LIMIT)
+        val safeDigit = digitOffset.coerceIn(-MIX_WEIGHT_OFFSET_LIMIT, MIX_WEIGHT_OFFSET_LIMIT)
+        if (mixState.latinWeightOffset == safeLatin && mixState.digitWeightOffset == safeDigit) return
+        mixEditRevision++
+        mixState = mixState.copy(latinWeightOffset = safeLatin, digitWeightOffset = safeDigit, error = "")
+    }
+
+    fun setMixPreviewWeight(weight: Int) {
+        if (weight !in mixState.targetWeights) return
+        mixState = mixState.copy(previewWeight = weight)
+    }
+
     fun applyMixProfile(profile: StudioProfile): String? {
         if (mixState.busy || operationBusy) return "请等待当前任务完成"
         val sources = MixSlot.entries.map { slot ->
@@ -1148,6 +1224,11 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
         val digitAxes = axes(2)
         val size = profile.latinSize.coerceIn(-MIX_LATIN_SIZE_LIMIT, MIX_LATIN_SIZE_LIMIT)
         val offset = profile.latinOffset.coerceIn(-MIX_LATIN_OFFSET_LIMIT, MIX_LATIN_OFFSET_LIMIT)
+        val profileWeights = profile.targetWeights.filter { it in MIX_STANDARD_WEIGHTS }.distinct().sorted()
+        val multiWeight = profile.multiWeightEnabled && profileWeights.size >= 2
+        val targetWeights = if (multiWeight) profileWeights else mixState.targetWeights
+        val latinWeightOffset = profile.latinWeightOffset.coerceIn(-MIX_WEIGHT_OFFSET_LIMIT, MIX_WEIGHT_OFFSET_LIMIT)
+        val digitWeightOffset = profile.digitWeightOffset.coerceIn(-MIX_WEIGHT_OFFSET_LIMIT, MIX_WEIGHT_OFFSET_LIMIT)
         // Validate all sources first, then publish the whole selection once.
         // Keep fractional axis coordinates; the integer label is display-only.
         mixEditRevision++
@@ -1157,7 +1238,13 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
             latinWeight = latinAxes.getValue("wght").roundToInt(),
             digitWeight = digitAxes.getValue("wght").roundToInt(),
             cjkAxes = cjkAxes, latinAxes = latinAxes, digitAxes = digitAxes,
-            latinSize = size, latinOffset = offset, error = "", message = "方案已载入",
+            latinSize = size, latinOffset = offset,
+            multiWeightEnabled = multiWeight,
+            targetWeights = targetWeights,
+            latinWeightOffset = if (multiWeight) latinWeightOffset else 0,
+            digitWeightOffset = if (multiWeight) digitWeightOffset else 0,
+            previewWeight = targetWeights.minByOrNull { kotlin.math.abs(it - 400) } ?: 400,
+            error = "", message = "方案已载入",
         )
         mixTunePrefs.edit().putInt("latinSize", size).putInt("latinOffset", offset).apply()
         return null
@@ -1168,6 +1255,18 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
         if (!mixState.manualTuneSupported && (mixState.latinSize != 0 || mixState.latinOffset != 0)) {
             mixState = mixState.copy(error = "当前模块不支持英数微调，请更新配套模块或恢复默认微调")
             return
+        }
+        val useMultiWeight = mixState.multiWeightEnabled
+        val targetWeights = mixState.targetWeights.filter { it in MIX_STANDARD_WEIGHTS }.distinct().sorted()
+        if (useMultiWeight) {
+            if (!mixState.multiWeightSupported) {
+                mixState = mixState.copy(error = "当前模块不支持多字重组合，请更新配套模块或切换单字重")
+                return
+            }
+            if (targetWeights.size < 2) {
+                mixState = mixState.copy(error = "多字重模式至少需要选择 2 个字重")
+                return
+            }
         }
         val combinationName = name.trim()
         if (combinationName.isBlank() || combinationName.length > 60 ||
@@ -1197,15 +1296,18 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
         val digitAxes = serializeAxes(mixState.digitAxes, mixState.digitWeight)
         val latinSize = mixState.latinSize
         val latinOffset = mixState.latinOffset
+        val targetWeightsArg = if (useMultiWeight) targetWeights.joinToString(",") else ""
+        val latinWeightOffsetArg = if (useMultiWeight) mixState.latinWeightOffset.toString() else "0"
+        val digitWeightOffsetArg = if (useMultiWeight) mixState.digitWeightOffset.toString() else "0"
         mixState = mixState.copy(
             busy = true,
             taskId = "",
             taskState = "queued",
-            message = "正在提交复合字体任务…",
+            message = if (useMultiWeight) "正在提交 ${targetWeights.size} 档多字重组合任务…" else "正在提交复合字体任务…",
             progress = 1,
             error = "",
         )
-        updateFontTaskNotification("mix", "queued", "正在提交组合字体任务")
+        updateFontTaskNotification("mix", "queued", mixState.message)
         viewModelScope.launch {
             try {
                 val command = buildString {
@@ -1222,6 +1324,9 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
                     append(RootShell.quote(selectedFonts[2]!!.sourceLabel()))
                     append(' ').append(RootShell.quote(latinSize.toString()))
                     append(' ').append(RootShell.quote(latinOffset.toString()))
+                    append(' ').append(RootShell.quote(targetWeightsArg))
+                    append(' ').append(RootShell.quote(latinWeightOffsetArg))
+                    append(' ').append(RootShell.quote(digitWeightOffsetArg))
                 }
                 val start = RootShell.exec(command, timeoutMs = 20_000L)
                 if (start.code != 0) error(start.stderr.ifBlank { "无法启动复合字体任务" })
@@ -1247,6 +1352,33 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
                     timeoutMs = 6_000L,
                 )
             }
+        }
+    }
+
+    fun handleOnlineFontImported(
+        fontId: String,
+        displayName: String,
+        supportsCjk: Boolean,
+        onReady: (FontItem) -> Unit,
+    ) {
+        viewModelScope.launch {
+            cachedFingerprint = ""
+            refreshFonts(force = true)
+            fontRequestJob?.join()
+            val found = fonts.firstOrNull { it.id == fontId && it.valid }
+                ?: FontItem(
+                    id = fontId,
+                    name = displayName.ifBlank { fontId },
+                    format = "TTF",
+                    size = "",
+                    date = "",
+                    variable = false,
+                    valid = true,
+                    error = "",
+                    weights = listOf("regular"),
+                    supportsCjk = supportsCjk,
+                )
+            onReady(found)
         }
     }
 
@@ -1753,7 +1885,7 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
         )
         updateFontTaskNotification("mix", "running", "组合字体正在后台生成", mixState.progress)
         try {
-            val result = waitForTask("mix_status", taskId, timeoutSeconds = 720) { data ->
+            val result = waitForTask("mix_status", taskId, timeoutSeconds = if (mixState.multiWeightEnabled) 1800 else 720) { data ->
                 val state = data.optString("state", "running")
                 val progress = data.optJSONObject("progress")
                     ?.optInt("percent", data.optInt("percent", 0))
@@ -1990,6 +2122,7 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
                     cjkSourceName = item.optString("cjkSourceName", ""),
                     latinSourceName = item.optString("latinSourceName", ""),
                     digitSourceName = item.optString("digitSourceName", ""),
+                    color = item.optBoolean("color", false),
                 ),
             )
         }
@@ -2007,6 +2140,13 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
         .trim()
         .take(100)
         .ifBlank { id }
+
+    private fun parseTargetWeights(raw: String): List<Int> = raw
+        .split(',', ';', ' ')
+        .mapNotNull { it.trim().toIntOrNull() }
+        .filter { it in MIX_STANDARD_WEIGHTS }
+        .distinct()
+        .sorted()
 
     private fun parseAxes(raw: String, fallbackWeight: Int): Map<String, Float> {
         val axes = linkedMapOf<String, Float>()

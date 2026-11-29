@@ -131,6 +131,64 @@ role_weight() {
     esac
 }
 
+weight_label_zh() {
+    case "$1" in
+        100) echo 极细 ;;
+        200) echo 超细 ;;
+        300) echo 细体 ;;
+        400) echo 常规 ;;
+        500) echo 中等 ;;
+        600) echo 半粗 ;;
+        700) echo 粗体 ;;
+        800) echo 特粗 ;;
+        900) echo 黑体 ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
+sanitize_target_weights() {
+    _stw_raw=$(printf '%s' "${1:-}" | tr ',; ' '\n\n\n')
+    _stw_list=''
+    _stw_count=0
+    for _stw_w in 100 200 300 400 500 600 700 800 900; do
+        if printf '%s\n' "$_stw_raw" | grep -Fxq "$_stw_w"; then
+            _stw_list="${_stw_list:+$_stw_list,}$_stw_w"
+            _stw_count=$((_stw_count + 1))
+        fi
+    done
+    [ "$_stw_count" -ge 2 ] && printf '%s\n' "$_stw_list" || printf '\n'
+}
+
+clamp_slot_weight() {
+    _csw_base="$1"
+    _csw_off=$(composite_tune_clamp "${2:-0}" 200)
+    _csw_val=$((_csw_base + _csw_off))
+    [ "$_csw_val" -ge 100 ] 2>/dev/null || _csw_val=100
+    [ "$_csw_val" -le 900 ] 2>/dev/null || _csw_val=900
+    printf '%s\n' "$_csw_val"
+}
+
+replace_axis_weight() {
+    _raw_spec="$1"
+    _raw_weight="$2"
+    _raw_out=''
+    _raw_found=false
+    _raw_old_ifs="$IFS"
+    IFS=','
+    for _raw_entry in $_raw_spec; do
+        case "$_raw_entry" in
+            '') continue ;;
+            wght=*) _raw_entry="wght=$_raw_weight"; _raw_found=true ;;
+        esac
+        _raw_out="${_raw_out:+$_raw_out,}$_raw_entry"
+    done
+    IFS="$_raw_old_ifs"
+    if [ "$_raw_found" != true ]; then
+        _raw_out="${_raw_out:+$_raw_out,}wght=$_raw_weight"
+    fi
+    printf '%s\n' "$_raw_out"
+}
+
 write_task() {
     _wt_task="$1"
     _wt_state="$2"
@@ -144,6 +202,10 @@ write_task() {
         printf 'latinSize=%s\nlatinOffset=%s\n' \
             "$(composite_tune_clamp "${ZIYU_MIX_LATIN_SIZE:-0}" 15)" \
             "$(composite_tune_clamp "${ZIYU_MIX_LATIN_OFFSET:-0}" 10)"
+        printf 'targetWeights=%s\nlatinWeightOffset=%s\ndigitWeightOffset=%s\n' \
+            "$(sanitize_target_weights "${ZIYU_MIX_TARGET_WEIGHTS:-}")" \
+            "$(composite_tune_clamp "${ZIYU_MIX_LATIN_WEIGHT_OFFSET:-0}" 200)" \
+            "$(composite_tune_clamp "${ZIYU_MIX_DIGIT_WEIGHT_OFFSET:-0}" 200)"
         shift 9
         printf 'root=%s\nchildTask=%s\nstarted=%s\nfinished=%s\npercent=%s\n' "$1" "$2" "$3" "$4" "$5"
         if [ "$_wt_state" != cancelled ] && [ "$(read_value "$TASK_FILE" task)" = "$_wt_task" ]; then
@@ -170,6 +232,9 @@ update_task() {
     _cjk_axes=$(read_value "$TASK_FILE" cjkAxes)
     _latin_axes=$(read_value "$TASK_FILE" latinAxes)
     _digit_axes=$(read_value "$TASK_FILE" digitAxes)
+    [ -n "${ZIYU_MIX_TARGET_WEIGHTS:-}" ] || ZIYU_MIX_TARGET_WEIGHTS=$(read_value "$TASK_FILE" targetWeights)
+    [ -n "${ZIYU_MIX_LATIN_WEIGHT_OFFSET:-}" ] || ZIYU_MIX_LATIN_WEIGHT_OFFSET=$(read_value "$TASK_FILE" latinWeightOffset)
+    [ -n "${ZIYU_MIX_DIGIT_WEIGHT_OFFSET:-}" ] || ZIYU_MIX_DIGIT_WEIGHT_OFFSET=$(read_value "$TASK_FILE" digitWeightOffset)
     _root=$(read_value "$TASK_FILE" root)
     _started=$(read_value "$TASK_FILE" started)
     [ -n "$_child" ] || _child=$(read_value "$TASK_FILE" childTask)
@@ -383,8 +448,11 @@ parallel_prepare_slots() {
     _pps_cjk="$2"; _pps_latin="$3"; _pps_digit="$4"
     _pps_cjk_axes="$5"; _pps_latin_axes="$6"; _pps_digit_axes="$7"
     _pps_root="$8"
+    _pps_prefix="${9:-}"
+    _pps_pmin="${10:-4}"
+    _pps_pmax="${11:-30}"
 
-    update_task "$_pps_wanted" running '正在并行准备中文、英文和数字字体' 4 '' ''
+    update_task "$_pps_wanted" running "${_pps_prefix}正在并行准备中文、英文和数字字体" "$_pps_pmin" '' ''
     start_prepare_job cjk "$_pps_cjk" "$_pps_cjk_axes" "$_pps_root" ZiyuMixCJK
     _pps_cjk_pid="$PREPARE_JOB_PID"
     start_prepare_job latin "$_pps_latin" "$_pps_latin_axes" "$_pps_root" ZiyuMixLatin
@@ -398,17 +466,14 @@ parallel_prepare_slots() {
     _pps_digit_pid="$PREPARE_JOB_PID"
 
     _pps_last_completed=-1
+    _pps_span=$((_pps_pmax - _pps_pmin))
+    [ "$_pps_span" -ge 0 ] || _pps_span=0
     while :; do
         prepare_jobs_finished "$_pps_root"
         if [ "$PREPARE_JOBS_COMPLETED" -ne "$_pps_last_completed" ]; then
             _pps_last_completed="$PREPARE_JOBS_COMPLETED"
-            case "$_pps_last_completed" in
-                0) _pps_percent=4 ;;
-                1) _pps_percent=14 ;;
-                2) _pps_percent=24 ;;
-                *) _pps_percent=30 ;;
-            esac
-            update_task "$_pps_wanted" running "字体准备中（$_pps_last_completed/3）" "$_pps_percent" '' ''
+            _pps_percent=$((_pps_pmin + (_pps_span * _pps_last_completed / 3)))
+            update_task "$_pps_wanted" running "${_pps_prefix}字体准备中（$_pps_last_completed/3）" "$_pps_percent" '' ''
         fi
         [ "$PREPARE_JOBS_COMPLETED" -eq 3 ] && break
         sleep 1
@@ -441,17 +506,24 @@ rewrite_public_config() {
     _cjk_axes=$(read_value "$TASK_FILE" cjkAxes)
     _latin_axes=$(read_value "$TASK_FILE" latinAxes)
     _digit_axes=$(read_value "$TASK_FILE" digitAxes)
+    _tw=$(sanitize_target_weights "$(read_value "$TASK_FILE" targetWeights)")
+    _lwo=$(composite_tune_clamp "$(read_value "$TASK_FILE" latinWeightOffset)" 200)
+    _dwo=$(composite_tune_clamp "$(read_value "$TASK_FILE" digitWeightOffset)" 200)
     _tmp="$MIX_CONF.axes.$$"
     {
         printf 'cjk=%s\nlatin=%s\ndigit=%s\n' "$_cjk" "$_latin" "$_digit"
         printf 'cjkWeight=%s\nlatinWeight=%s\ndigitWeight=%s\n' \
             "$(safe_weight "$_cjk_axes")" "$(safe_weight "$_latin_axes")" "$(safe_weight "$_digit_axes")"
         printf 'cjkAxes=%s\nlatinAxes=%s\ndigitAxes=%s\n' "$_cjk_axes" "$_latin_axes" "$_digit_axes"
-        printf 'cjkMode=fixed\nlatinMode=fixed\ndigitMode=fixed\n'
+        printf 'cjkMode=%s\nlatinMode=%s\ndigitMode=%s\n' \
+            "$([ -n "$_tw" ] && echo multi || echo fixed)" \
+            "$([ -n "$_tw" ] && echo multi || echo fixed)" \
+            "$([ -n "$_tw" ] && echo multi || echo fixed)"
         printf 'latinSize=%s\nlatinOffset=%s\n' \
             "$(composite_tune_clamp "$(read_value "$TASK_FILE" latinSize)" 15)" \
             "$(composite_tune_clamp "$(read_value "$TASK_FILE" latinOffset)" 10)"
-        [ ! -f "$MIX_CONF" ] || grep -v -E '^(cjk|latin|digit|cjkWeight|latinWeight|digitWeight|cjkAxes|latinAxes|digitAxes|cjkMode|latinMode|digitMode|latinSize|latinOffset)=' "$MIX_CONF" 2>/dev/null
+        printf 'targetWeights=%s\nlatinWeightOffset=%s\ndigitWeightOffset=%s\n' "$_tw" "$_lwo" "$_dwo"
+        [ ! -f "$MIX_CONF" ] || grep -v -E '^(cjk|latin|digit|cjkWeight|latinWeight|digitWeight|cjkAxes|latinAxes|digitAxes|cjkMode|latinMode|digitMode|latinSize|latinOffset|targetWeights|latinWeightOffset|digitWeightOffset)=' "$MIX_CONF" 2>/dev/null
     } >"$_tmp" 2>/dev/null && mv -f "$_tmp" "$MIX_CONF" 2>/dev/null
     cp -f "$MIX_CONF" "$AXES_CONF" 2>/dev/null || true
     chmod 0644 "$MIX_CONF" "$AXES_CONF" 2>/dev/null || true
@@ -474,6 +546,211 @@ mix_cancel_checkpoint() {
     fi
 }
 
+hash_multiweight_dir() {
+    _hmd_dir="$1"
+    (
+        cd "$_hmd_dir" 2>/dev/null || exit 1
+        if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum mix-*.ttf 2>/dev/null | LC_ALL=C sort | sha256sum | awk '{print $1}'
+        elif command -v toybox >/dev/null 2>&1; then
+            toybox sha256sum mix-*.ttf 2>/dev/null | LC_ALL=C sort | toybox sha256sum | awk '{print $1}'
+        else
+            cksum mix-*.ttf 2>/dev/null | LC_ALL=C sort | cksum | awk '{print $1 "-" $2}'
+        fi
+    )
+}
+
+worker_multiweight() {
+    _wm_stage_dir="${ZIYU_MIX_MANIFEST:+${ZIYU_MIX_MANIFEST%/*}}"
+    [ -n "$_wm_stage_dir" ] || _wm_stage_dir="${ZIYU_REAL_MODDIR:-$MODDIR}/.ziyu-mix-stage"
+    _wm_weights_dir="$_wm_stage_dir/weights"
+    rm -rf "$_wm_weights_dir" 2>/dev/null || true
+    mkdir -p "$_wm_weights_dir" 2>/dev/null || {
+        update_task "$_wanted" failed '无法创建多字重暂存目录' 100 '' "$(date +%s)"
+        rm -rf "$_root"; clear_worker_pid "$_wanted"; exit 1
+    }
+
+    _wm_list=$(printf '%s' "$_target_weights" | tr ',' ' ')
+    _wm_total=0
+    for _wm_w in $_wm_list; do
+        _wm_total=$((_wm_total + 1))
+    done
+
+    _wm_idx=0
+    _wm_last_child=''
+    for _wm_w in $_wm_list; do
+        _wm_idx=$((_wm_idx + 1))
+        mix_cancel_checkpoint
+        _wm_label=$(weight_label_zh "$_wm_w")
+        _wm_prefix="多字重 $_wm_idx/$_wm_total（$_wm_label $_wm_w）· "
+        _wm_base_pct=$((((_wm_idx - 1) * 96) / _wm_total))
+        _wm_next_pct=$(((_wm_idx * 96) / _wm_total))
+        [ "$_wm_base_pct" -ge 1 ] || _wm_base_pct=1
+        [ "$_wm_next_pct" -le 98 ] || _wm_next_pct=98
+        _wm_span=$((_wm_next_pct - _wm_base_pct))
+        [ "$_wm_span" -ge 2 ] || _wm_span=2
+        _wm_prep_end=$((_wm_base_pct + (_wm_span * 35 / 100)))
+        [ "$_wm_prep_end" -gt "$_wm_base_pct" ] || _wm_prep_end=$((_wm_base_pct + 1))
+
+        _wm_cjk_w="$_wm_w"
+        _wm_latin_w=$(clamp_slot_weight "$_wm_w" "$_latin_w_offset")
+        _wm_digit_w=$(clamp_slot_weight "$_wm_w" "$_digit_w_offset")
+        _wm_cjk_axes=$(replace_axis_weight "$_cjk_axes" "$_wm_cjk_w")
+        _wm_latin_axes=$(replace_axis_weight "$_latin_axes" "$_wm_latin_w")
+        _wm_digit_axes=$(replace_axis_weight "$_digit_axes" "$_wm_digit_w")
+
+        _wm_root="$_root/w-$_wm_w"
+        rm -rf "$_wm_root" 2>/dev/null || true
+        mkdir -p "$_wm_root/fonts" 2>/dev/null || {
+            update_task "$_wanted" failed "无法创建 $_wm_label 字重临时目录" 100 '' "$(date +%s)"
+            rm -rf "$_root"; clear_worker_pid "$_wanted"; exit 1
+        }
+
+        parallel_prepare_slots "$_wanted" "$_cjk" "$_latin" "$_digit" \
+            "$_wm_cjk_axes" "$_wm_latin_axes" "$_wm_digit_axes" "$_wm_root" \
+            "$_wm_prefix" "$_wm_base_pct" "$_wm_prep_end" || {
+            mix_cancel_checkpoint
+            case "$PREPARE_JOBS_FAILED_ROLE" in
+                cjk) _failed_label=中文 ;;
+                latin) _failed_label=英文 ;;
+                digit) _failed_label=数字 ;;
+                *) _failed_label=字体 ;;
+            esac
+            update_task "$_wanted" failed "${_wm_prefix}${_failed_label}字体准备失败${PREPARE_JOBS_FAILED_MESSAGE:+：$PREPARE_JOBS_FAILED_MESSAGE}" 100 '' "$(date +%s)"
+            rm -rf "$_root"; clear_worker_pid "$_wanted"; exit 1
+        }
+        [ ! -s "$_wm_root/variation-warnings.txt" ] || cat "$_wm_root/variation-warnings.txt" >>"$_root/variation-warnings.txt" 2>/dev/null || true
+
+        mix_cancel_checkpoint
+        update_task "$_wanted" running "${_wm_prefix}正在启动复合字体引擎" "$_wm_prep_end" '' ''
+        _previous_child=$(read_value "$BASE_TASK_FILE" task)
+        _response_file="$_wm_root/base-engine-start.json"
+        _wm_out="$_wm_weights_dir/mix-${_wm_w}.ttf"
+        : >"$_response_file" 2>/dev/null || true
+        (
+            trap '' HUP
+            ZIYU_PUBLIC_DIR="$_wm_root" \
+            ZIYU_MIX_WEIGHT_CLASS="$_wm_w" \
+            ZIYU_MIX_OUTPUT_FILE="$_wm_out" \
+            ZIYU_MIX_SKIP_MANIFEST=true \
+            MODDIR="$MODDIR" sh "$BASE_ENGINE" start \
+                ZiyuMixCJK ZiyuMixLatin ZiyuMixDigit >"$_response_file" 2>&1
+        ) &
+        _starter_pid=$!
+        _child=''
+        _start_loops=0
+        while [ "$_start_loops" -lt 20 ]; do
+            if type ziyu_resolve_nested_mix_task >/dev/null 2>&1; then
+                _child=$(ziyu_resolve_nested_mix_task "$_response_file" "$BASE_TASK_FILE" "$_previous_child" \
+                    ZiyuMixCJK ZiyuMixLatin ZiyuMixDigit 2>/dev/null)
+            else
+                _child=$(sed -n 's/^.*"task":"\([^"]*\)".*$/\1/p' "$_response_file" 2>/dev/null | tail -n1)
+            fi
+            [ -z "$_child" ] || break
+            kill -0 "$_starter_pid" 2>/dev/null || break
+            sleep 1
+            _start_loops=$((_start_loops + 1))
+        done
+        if [ -z "$_child" ] && type ziyu_resolve_nested_mix_task >/dev/null 2>&1; then
+            _child=$(ziyu_resolve_nested_mix_task "$_response_file" "$BASE_TASK_FILE" "$_previous_child" \
+                ZiyuMixCJK ZiyuMixLatin ZiyuMixDigit 2>/dev/null)
+        fi
+        if [ -z "$_child" ]; then
+            kill "$_starter_pid" 2>/dev/null || true
+            if type ziyu_mix_task_message_from_response >/dev/null 2>&1; then
+                _message=$(ziyu_mix_task_message_from_response "$_response_file" 2>/dev/null)
+            else
+                _message=$(sed -n 's/^.*"message":"\([^"]*\)".*$/\1/p' "$_response_file" 2>/dev/null | tail -n1)
+            fi
+            [ -n "$_message" ] || _message='复合字体子任务在 20 秒内未登记，已停止等待'
+            update_task "$_wanted" failed "${_wm_prefix}$_message" 100 '' "$(date +%s)"
+            rm -rf "$_root"; clear_worker_pid "$_wanted"; exit 1
+        fi
+        rm -f "$_response_file" 2>/dev/null || true
+        _wm_last_child="$_child"
+
+        update_task "$_wanted" running "${_wm_prefix}正在生成复合字形" "$_wm_prep_end" "$_child" ''
+        _wm_comp_span=$((_wm_next_pct - _wm_prep_end))
+        [ "$_wm_comp_span" -ge 1 ] || _wm_comp_span=1
+        _loops=0
+        _wm_done=false
+        while [ "$_loops" -lt 360 ]; do
+            mix_cancel_checkpoint
+            _base_task=$(read_value "$BASE_TASK_FILE" task)
+            _base_state=$(read_value "$BASE_TASK_FILE" state)
+            if [ "$_base_task" = "$_child" ]; then
+                _base_message=$(read_value "$BASE_TASK_FILE" message)
+                _base_percent=0
+                if [ -s "$PROGRESS_FILE" ]; then
+                    _base_percent=$(sed -n 's/^.*"percent":\([0-9][0-9]*\).*$/\1/p' "$PROGRESS_FILE" 2>/dev/null | head -n1)
+                    _progress_message=$(sed -n 's/^.*"message":"\([^"]*\)".*$/\1/p' "$PROGRESS_FILE" 2>/dev/null | head -n1)
+                    [ -z "$_progress_message" ] || _base_message="$_progress_message"
+                fi
+                case "$_base_percent" in ''|*[!0-9]*) _base_percent=0 ;; esac
+                _mapped=$((_wm_prep_end + (_base_percent * _wm_comp_span / 100)))
+                [ "$_mapped" -le 98 ] || _mapped=98
+                [ -n "$_base_message" ] || _base_message='正在生成复合字形'
+                case "$_base_state" in
+                    success)
+                        _wm_done=true
+                        break
+                        ;;
+                    failed)
+                        mix_cancel_checkpoint
+                        update_task "$_wanted" failed "${_wm_prefix}$_base_message" 100 "$_child" "$(date +%s)"
+                        rm -rf "$_root"; clear_worker_pid "$_wanted"; exit 1
+                        ;;
+                    *) update_task "$_wanted" running "${_wm_prefix}$_base_message" "$_mapped" "$_child" '' ;;
+                esac
+            fi
+            sleep 2
+            _loops=$((_loops + 1))
+        done
+        if [ "$_wm_done" != true ]; then
+            update_task "$_wanted" failed "${_wm_prefix}复合字体生成超时" 100 "$_child" "$(date +%s)"
+            rm -rf "$_root"; clear_worker_pid "$_wanted"; exit 1
+        fi
+        if [ ! -s "$_wm_out" ]; then
+            update_task "$_wanted" failed "${_wm_prefix}未生成有效字重文件" 100 "$_child" "$(date +%s)"
+            rm -rf "$_root"; clear_worker_pid "$_wanted"; exit 1
+        fi
+        rm -rf "$_wm_root" 2>/dev/null || true
+    done
+
+    mix_cancel_checkpoint
+    _wm_hash=$(hash_multiweight_dir "$_wm_weights_dir")
+    if [ -n "${ZIYU_MIX_MANIFEST:-}" ] && [ -n "${ZIYU_MIX_REQUEST_ID:-}" ]; then
+        mkdir -p "${ZIYU_MIX_MANIFEST%/*}" 2>/dev/null || true
+        _wm_mtmp="${ZIYU_MIX_MANIFEST}.tmp.$$"
+        {
+            printf 'requestId=%s\n' "$ZIYU_MIX_REQUEST_ID"
+            printf 'cjk=%s\nlatin=%s\ndigit=%s\n' \
+                "${ZIYU_MIX_EXPECTED_CJK:-$_cjk}" "${ZIYU_MIX_EXPECTED_LATIN:-$_latin}" "${ZIYU_MIX_EXPECTED_DIGIT:-$_digit}"
+            printf 'latinSize=%s\nlatinOffset=%s\n' "$ZIYU_MIX_LATIN_SIZE" "$ZIYU_MIX_LATIN_OFFSET"
+            printf 'targetWeights=%s\nlatinWeightOffset=%s\ndigitWeightOffset=%s\n' \
+                "$_target_weights" "$_latin_w_offset" "$_digit_w_offset"
+            printf 'compositeHash=%s\n' "${_wm_hash:-multiweight}"
+            printf 'time=%s\n' "$(date +%s 2>/dev/null || echo 0)"
+        } >"$_wm_mtmp" 2>/dev/null && mv -f "$_wm_mtmp" "$ZIYU_MIX_MANIFEST" 2>/dev/null
+        chmod 0644 "$ZIYU_MIX_MANIFEST" 2>/dev/null || true
+    fi
+
+    update_task "$_wanted" running "正在保存 ${_wm_total} 档组合到字体库" 99 "$_wm_last_child" ''
+    if ! MODDIR="${ZIYU_REAL_MODDIR:-$MODDIR}" sh "${ZIYU_REAL_MODDIR:-$MODDIR}/common/legacy_v14_4/mix_router.sh" finalize >>"$LOG_FILE" 2>&1; then
+        mix_cancel_checkpoint
+        update_task "$_wanted" failed '保存多字重组合到字体库失败，请查看日志' 100 "$_wm_last_child" "$(date +%s)"
+        rm -rf "$_root"; clear_worker_pid "$_wanted"; exit 1
+    fi
+    _final_message="已保存 ${_wm_total} 档字重组合，请预览后确认应用"
+    if [ -s "$_root/variation-warnings.txt" ]; then
+        _warning_summary=$(sort -u "$_root/variation-warnings.txt" | head -n3 | awk '{printf "%s%s", (NR == 1 ? "" : "；"), $0}')
+        _final_message="$_final_message；兼容提醒：$_warning_summary。其余字形已按所选字重正常处理，完整详情见日志"
+    fi
+    update_task "$_wanted" success "$_final_message" 100 "$_wm_last_child" "$(date +%s)"
+    rewrite_public_config
+    rm -rf "$_root"; clear_worker_pid "$_wanted"; exit 0
+}
+
 worker() {
     trap '' HUP
     trap 'MIX_LOCAL_CANCEL=true' TERM INT
@@ -488,10 +765,20 @@ worker() {
     _latin_axes=$(read_value "$TASK_FILE" latinAxes)
     _digit_axes=$(read_value "$TASK_FILE" digitAxes)
     _root=$(read_value "$TASK_FILE" root)
+    _target_weights=$(sanitize_target_weights "$(read_value "$TASK_FILE" targetWeights)")
+    _latin_w_offset=$(composite_tune_clamp "$(read_value "$TASK_FILE" latinWeightOffset)" 200)
+    _digit_w_offset=$(composite_tune_clamp "$(read_value "$TASK_FILE" digitWeightOffset)" 200)
 
     export ZIYU_MIX_LATIN_SIZE="$(composite_tune_clamp "$(read_value "$TASK_FILE" latinSize)" 15)"
     export ZIYU_MIX_LATIN_OFFSET="$(composite_tune_clamp "$(read_value "$TASK_FILE" latinOffset)" 10)"
+    export ZIYU_MIX_TARGET_WEIGHTS="$_target_weights"
+    export ZIYU_MIX_LATIN_WEIGHT_OFFSET="$_latin_w_offset"
+    export ZIYU_MIX_DIGIT_WEIGHT_OFFSET="$_digit_w_offset"
     mix_cancel_checkpoint
+    if [ -n "$_target_weights" ]; then
+        worker_multiweight
+        return $?
+    fi
     parallel_prepare_slots "$_wanted" "$_cjk" "$_latin" "$_digit" \
         "$_cjk_axes" "$_latin_axes" "$_digit_axes" "$_root" || {
         mix_cancel_checkpoint
@@ -550,6 +837,7 @@ worker() {
     update_task "$_wanted" running '完整复合字体正在后台生成' 36 "$_child" ''
     _loops=0
     while [ "$_loops" -lt 360 ]; do
+        mix_cancel_checkpoint
         _base_task=$(read_value "$BASE_TASK_FILE" task)
         _base_state=$(read_value "$BASE_TASK_FILE" state)
         if [ "$_base_task" = "$_child" ]; then
@@ -619,11 +907,15 @@ status_json() {
     _started=$(read_value "$TASK_FILE" started)
     _finished=$(read_value "$TASK_FILE" finished)
     _percent=$(read_value "$TASK_FILE" percent)
-    printf '{"status":"ok","data":{"task":"%s","state":"%s","message":"%s","cjk":"%s","latin":"%s","digit":"%s","cjkWeight":%s,"latinWeight":%s,"digitWeight":%s,"cjkAxes":"%s","latinAxes":"%s","digitAxes":"%s","started":%s,"finished":%s,"progress":{"message":"%s","percent":%s}}}\n' \
+    _tw=$(sanitize_target_weights "$(read_value "$TASK_FILE" targetWeights)")
+    _lwo=$(composite_tune_clamp "$(read_value "$TASK_FILE" latinWeightOffset)" 200)
+    _dwo=$(composite_tune_clamp "$(read_value "$TASK_FILE" digitWeightOffset)" 200)
+    printf '{"status":"ok","data":{"task":"%s","state":"%s","message":"%s","cjk":"%s","latin":"%s","digit":"%s","cjkWeight":%s,"latinWeight":%s,"digitWeight":%s,"cjkAxes":"%s","latinAxes":"%s","digitAxes":"%s","targetWeights":"%s","latinWeightOffset":%s,"digitWeightOffset":%s,"started":%s,"finished":%s,"progress":{"message":"%s","percent":%s}}}\n' \
         "$(json_escape "$_task")" "$(json_escape "$_state")" "$(json_escape "$_message")" \
         "$(json_escape "$_cjk")" "$(json_escape "$_latin")" "$(json_escape "$_digit")" \
         "$(safe_weight "$_cjk_axes")" "$(safe_weight "$_latin_axes")" "$(safe_weight "$_digit_axes")" \
         "$(json_escape "$_cjk_axes")" "$(json_escape "$_latin_axes")" "$(json_escape "$_digit_axes")" \
+        "$(json_escape "$_tw")" "$_lwo" "$_dwo" \
         "${_started:-0}" "${_finished:-0}" "$(json_escape "$_message")" "${_percent:-0}"
 }
 
@@ -640,15 +932,19 @@ config_json() {
     [ -n "$_cjk_axes" ] || _cjk_axes="wght=$(read_value "$_source" cjkWeight)"
     [ -n "$_latin_axes" ] || _latin_axes="wght=$(read_value "$_source" latinWeight)"
     [ -n "$_digit_axes" ] || _digit_axes="wght=$(read_value "$_source" digitWeight)"
+    _tw=$(sanitize_target_weights "$(read_value "$_source" targetWeights)")
+    _lwo=$(composite_tune_clamp "$(read_value "$_source" latinWeightOffset)" 200)
+    _dwo=$(composite_tune_clamp "$(read_value "$_source" digitWeightOffset)" 200)
     _active=$(head -n1 "$ACTIVE_CONF" 2>/dev/null | tr -d '\r\n')
     _enabled=false
     [ "$_active" = mix ] && _enabled=true
-    printf '{"status":"ok","data":{"enabled":%s,"cjk":"%s","latin":"%s","digit":"%s","cjkWeight":%s,"latinWeight":%s,"digitWeight":%s,"cjkAxes":"%s","latinAxes":"%s","digitAxes":"%s","manualTuneSupported":true,"latinSize":%s,"latinOffset":%s}}\n' \
+    printf '{"status":"ok","data":{"enabled":%s,"cjk":"%s","latin":"%s","digit":"%s","cjkWeight":%s,"latinWeight":%s,"digitWeight":%s,"cjkAxes":"%s","latinAxes":"%s","digitAxes":"%s","manualTuneSupported":true,"latinSize":%s,"latinOffset":%s,"multiWeightSupported":true,"targetWeights":"%s","latinWeightOffset":%s,"digitWeightOffset":%s}}\n' \
         "$_enabled" "$(json_escape "$_cjk")" "$(json_escape "$_latin")" "$(json_escape "$_digit")" \
         "$(safe_weight "$_cjk_axes")" "$(safe_weight "$_latin_axes")" "$(safe_weight "$_digit_axes")" \
         "$(json_escape "$_cjk_axes")" "$(json_escape "$_latin_axes")" "$(json_escape "$_digit_axes")" \
         "$(composite_tune_clamp "$(read_value "$_source" latinSize)" 15)" \
-        "$(composite_tune_clamp "$(read_value "$_source" latinOffset)" 10)"
+        "$(composite_tune_clamp "$(read_value "$_source" latinOffset)" 10)" \
+        "$(json_escape "$_tw")" "$_lwo" "$_dwo"
 }
 
 start_mix() {

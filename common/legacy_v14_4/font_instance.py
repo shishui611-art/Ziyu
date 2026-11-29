@@ -28,9 +28,19 @@ from fontTools.varLib.instancer import instantiateVariableFont
 from font_face_weight import weight_distance
 from font_native_instance import attempt as native_instance
 
-CJK_PROBES = tuple(map(ord, "中文字体系统默认洛书汉字国一的。"))
-LATIN_PROBES = tuple(map(ord, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"))
-DIGIT_PROBES = tuple(map(ord, "0123456789"))
+_parent_common = str(Path(__file__).resolve().parents[1])
+if _parent_common not in sys.path:
+    sys.path.append(_parent_common)
+
+from composite_charset import (
+    CJK_PROBES,
+    DIGIT_PROBES,
+    DONOR_SUBSET_CODEPOINTS,
+    LATIN_PROBES,
+    score_face_for_role,
+)
+from font_space_compat import ensure_space_glyphs
+
 AXIS_TAG_RE = re.compile(r"^[ -~]{1,4}$")
 
 
@@ -116,11 +126,8 @@ def font_weight(font: TTFont) -> int:
         return 400
 
 
-def face_score(font: TTFont, role: str, weight: int) -> tuple[int, int]:
-    cmap = font.getBestCmap() or {}
-    probes = CJK_PROBES if role == "cjk" else LATIN_PROBES if role == "latin" else DIGIT_PROBES
-    hits = sum(1 for codepoint in probes if codepoint in cmap)
-    return hits, -weight_distance(font, weight)
+def face_score(font: TTFont, role: str, weight: int) -> tuple[int, int, int, int, int]:
+    return score_face_for_role(font, role, weight)
 
 
 def pick_face(path: Path, role: str, weight: int) -> int:
@@ -219,22 +226,14 @@ def materialize(source: Path, output: Path, role: str, requested_weight: int,
                 font = native
                 native_used = True
         if role in ("latin", "digit"):
-            latin = (set(range(0x20, 0x30)) | set(range(0x3A, 0x7F))
-                     | set(range(0xA0, 0x250)) | set(range(0x300, 0x370))
-                     | set(range(0x1E00, 0x1F00)) | set(range(0x2000, 0x2070))
-                     | set(range(0x20A0, 0x20D0)) | set(range(0x2100, 0x2150)))
-            digits = (set(range(0x30, 0x3A)) | set(range(0xFF10, 0xFF1A))
-                      | {0xB2, 0xB3, 0xB9} | set(range(0x2070, 0x207A))
-                      | set(range(0x2080, 0x208A)))
             # Donor slots copy glyf/CFF outlines, not SVG color documents.
             # Drop SVG before subsetting: Android has no native lxml module.
             options = subset.Options()
             options.drop_tables.append("SVG")
             role_subset = subset.Subsetter(options=options)
-            # Both donor roles retain the same small alphabet. This allows one
-            # selected face/axis instance to serve letters and digits while the
-            # composite builder still imports only the requested codepoints.
-            role_subset.populate(unicodes=latin | digits)
+            # Both donor roles retain the same unified Latin/digit/supplemental symbol set
+            # (including 0xFB00..0xFB06 ligatures) so one cached instance serves both roles.
+            role_subset.populate(unicodes=DONOR_SUBSET_CODEPOINTS)
             role_subset.subset(font)
             if native_used and variation_fallbacks:
                 kept = set(font.getGlyphOrder())
@@ -258,6 +257,7 @@ def materialize(source: Path, output: Path, role: str, requested_weight: int,
         for tag in ("DSIG", "LTSH", "hdmx", "VDMX"):
             if tag in font:
                 del font[tag]
+        space_compatibility = ensure_space_glyphs(font)
 
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(prefix=output.name + ".", suffix=".tmp", dir=output.parent, delete=False) as handle:
@@ -284,6 +284,7 @@ def materialize(source: Path, output: Path, role: str, requested_weight: int,
             "variationFallbacks": variation_fallbacks,
             "instancing": instancing,
             "warning": warning,
+            "spaceCompatibility": space_compatibility,
             "size": output.stat().st_size,
         }
     finally:

@@ -451,9 +451,22 @@ preview_export() {
     _src="$(find_preview_source "$_family" "$_weight")"
     [ -f "$_src" ] || { printf '{"status":"error","message":"找不到预览字体"}\n'; return 1; }
     mkdir -p "${_dest%/*}" 2>/dev/null || true
-    cp -f "$_src" "$_dest" 2>/dev/null || { printf '{"status":"error","message":"无法导出预览字体"}\n'; return 1; }
+    _repaired=false
+    case "$_src" in
+        *.ttf|*.TTF|*.otf|*.OTF)
+            if [ -x "$PYBIN" ] && [ -f "$MODDIR/common/font_color_compat.py" ]; then
+                PYTHONHOME="$PYROOT" \
+                PYTHONPATH="$MODDIR/common:$PYROOT/lib/python3.14:$PYROOT/lib/python3.14/site-packages" \
+                LD_LIBRARY_PATH="$PYROOT/lib:$PYROOT/lib/python3.14/lib-dynload${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+                    "$PYBIN" "$MODDIR/common/font_color_compat.py" repair-preview "$_src" "$_dest" >/dev/null 2>&1 && _repaired=true
+            fi
+            ;;
+    esac
+    if [ "$_repaired" != true ]; then
+        cp -f "$_src" "$_dest" 2>/dev/null || { printf '{"status":"error","message":"无法导出预览字体"}\n'; return 1; }
+    fi
     chmod 0644 "$_dest" 2>/dev/null || true
-    _sha="$(font_file_sha256 "$_src")"
+    _sha="$(font_file_sha256 "$_dest")"
     printf '{"status":"ok","data":{"path":"%s","source":"%s","sha256":"%s"}}\n' \
         "$(json_escape "$_dest")" "$(json_escape "$(basename "$_src")")" "$(json_escape "$_sha")"
 }
@@ -595,7 +608,7 @@ case "${1:-status}" in
     delete) manager_ready || exit 1; sh "$FONT_MANAGER" action delete "${2:-}" ;;
     delete_many) manager_ready || exit 1; shift; sh "$FONT_MANAGER" action delete_many "$@" ;;
     mix_config) mix_ready || exit 1; sh "$MIX_ENGINE" config ;;
-    mix_start) mix_ready || exit 1; sh "$MIX_ENGINE" start "${2:-}" "${3:-}" "${4:-}" "${5:-wght=400}" "${6:-wght=400}" "${7:-wght=400}" "${8:-}" "${9:-}" "${10:-}" "${11:-}" "${12:-0}" "${13:-0}" ;;
+    mix_start) mix_ready || exit 1; sh "$MIX_ENGINE" start "${2:-}" "${3:-}" "${4:-}" "${5:-wght=400}" "${6:-wght=400}" "${7:-wght=400}" "${8:-}" "${9:-}" "${10:-}" "${11:-}" "${12:-0}" "${13:-0}" "${14:-}" "${15:-0}" "${16:-0}" ;;
     mix_status) mix_ready || exit 1; sh "$MIX_ENGINE" status "${2:-}" ;;
     logs)
         _lines="${2:-160}"

@@ -194,6 +194,7 @@ safe_mapper_identity() {
                          "$MODDIR/common/font_source_profile.py" \
                          "$MODDIR/common/font_inventory.py" \
                          "$MODDIR/common/font_coverage.py" \
+                         "$MODDIR/common/font_color_compat.py" \
                          "$MODDIR/common/font_face_weight.py" \
                          "$MODDIR/common/legacy_v14_4/composite_font.py" \
                          "$MODDIR/common/legacy_v14_4/font_switch_safe.sh" \
@@ -247,7 +248,7 @@ safe_validation_key() {
     _svk_file="$1"
     _svk_identity=$(safe_source_identity "$_svk_file") || return 1
     {
-        printf 'safe-validation-v3-script-scope\n'
+        printf 'safe-validation-v4-color-cmap\n'
         printf '%s\n' "$_svk_file"
         printf '%s\n' "$_svk_identity"
     } | safe_hash_stream
@@ -263,6 +264,8 @@ safe_validation_restore() {
     [ "$(read_state_value "$_svr_conf" identity)" = "$_svr_identity" ] || return 1
     FONT_APPLY_MODE=$(read_state_value "$_svr_conf" applyMode)
     case "$FONT_APPLY_MODE" in global|fallback) ;; *) return 1 ;; esac
+    FONT_CHECK_COLOR=$(read_state_value "$_svr_conf" color)
+    case "$FONT_CHECK_COLOR" in true|false) ;; *) FONT_CHECK_COLOR=false ;; esac
     return 0
 }
 
@@ -276,6 +279,7 @@ safe_validation_store() {
         printf 'valid=true\n'
         printf 'identity=%s\n' "$_svs_identity"
         printf 'applyMode=%s\n' "${FONT_APPLY_MODE:-global}"
+        printf 'color=%s\n' "${FONT_CHECK_COLOR:-false}"
         printf 'time=%s\n' "$(date +%s 2>/dev/null || echo 0)"
     } > "$_svs_conf.tmp.$$" 2>/dev/null || return 1
     mv -f "$_svs_conf.tmp.$$" "$_svs_conf" 2>/dev/null || return 1
@@ -630,7 +634,7 @@ validate_global() {
     if [ -x "$_python" ] && [ -f "$_checker" ]; then
         _pyroot="$MODDIR/common/python"
         _coverage=$(PYTHONHOME="$_pyroot" \
-            PYTHONPATH="$_pyroot/lib/python3.14:$_pyroot/lib/python3.14/site-packages" \
+            PYTHONPATH="$MODDIR/common:$_pyroot/lib/python3.14:$_pyroot/lib/python3.14/site-packages" \
             LD_LIBRARY_PATH="$_pyroot/lib:$_pyroot/lib/python3.14/lib-dynload${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
             "$_python" "$_checker" --brief "$_file" 2>/dev/null)
         _rc=$?
@@ -1054,6 +1058,18 @@ switch_font() {
         if [ "$FONT_APPLY_MODE" != global ]; then
             _collection_mix=false
             _collection_config=''
+        fi
+        if [ "${FONT_CHECK_COLOR:-false}" = true ]; then
+            # 彩色字体保留原 COLR/CPAL/SVG 表，不走单色轮廓移植集合与防裁切。
+            _collection_mix=false
+            _collection_config=''
+            if [ "${ZIYU_FONT_CLIP_ENABLED:-0}" = 1 ]; then
+                ZIYU_FONT_CLIP_FORCE_OFF=1
+                ZIYU_FONT_CLIP_ENABLED=0
+                export ZIYU_FONT_CLIP_FORCE_OFF ZIYU_FONT_CLIP_ENABLED
+                printf '[%s] [SAFE-SWITCH] clipping skipped for color font=%s\n' \
+                    "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo unknown)" "$_font" >> "$LOG_FILE" 2>/dev/null || true
+            fi
         fi
         progress 14 '正在检查本机已生成的字体缓存'
     fi

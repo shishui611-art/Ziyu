@@ -59,7 +59,18 @@ def fit_stage(module: Path, stage: Path, defer_collections: bool = False):
                     collection_count += collection_faces(stock)
                     if collection_count > MAX_COLLECTION_FACE_TOTAL:
                         raise ValueError('本次字体集合字面过多，请关闭防裁切后重试')
+                else:
+                    from fontTools.ttLib import TTFont
+                    with TTFont(donor, lazy=True, recalcBBoxes=False, recalcTimestamp=False) as check_donor:
+                        if any(tag in check_donor for tag in ('COLR', 'CBDT', 'CBLC', 'sbix', 'SVG ')):
+                            reports.append({'slot': logical, 'fit': {'slotCompatibility': 'color-source-preserved', 'clippingSkipped': True}})
+                            continue
                 jobs.append((logical, target, donor, stock, before, is_collection))
+            if not jobs and reports:
+                path = stage / '.ziyu-clipping-report.json'
+                path.write_text(json.dumps({'schema': 'ziyu-clipping-stage-v1', 'slots': reports}, ensure_ascii=False), encoding='utf-8')
+                path.chmod(0o644)
+                return {'state': 'skipped-color', 'slots': 0}
             donors = compat.prepare_clipping_batch((donor, stock) for _, _, donor, stock, _, _ in jobs)
             for logical, target, donor, stock, before, is_collection in jobs:
                 if is_collection:

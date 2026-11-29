@@ -148,7 +148,7 @@ internal fun ThemeStoreCard() {
     }
 }
 
-/** 字体工具：导入上限、锁屏时钟、主题商店字体等进阶设置集中在这里。 */
+/** 字体工具：导入上限、锁屏时钟、主题商店字体等进阶设置集中在这里（Emoji 字体已迁至「字体库 → Emoji 字体」）。 */
 @Composable
 internal fun FontToolsPage(libraryTools: @Composable () -> Unit = {}) {
     Column(
@@ -157,7 +157,6 @@ internal fun FontToolsPage(libraryTools: @Composable () -> Unit = {}) {
     ) {
         SettingCard("字体库工具") { libraryTools() }
         FontImportLimitCard()
-        EmojiToolsCard()
         KeepLockscreenCard()
         ThemeStoreCard()
     }
