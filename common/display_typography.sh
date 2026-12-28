@@ -29,7 +29,7 @@ counter() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ "${#1}" -le 10 ] && [ 
 cache_generation() {
     _dt_gen=0
     if [ -f "$1" ] && [ ! -L "$1" ]; then
-        _dt_gen_bytes=$(wc -c < "$1" 2>/dev/null)
+        _dt_gen_bytes=$(stat -c '%s' "$1" 2>/dev/null || wc -c < "$1" 2>/dev/null | tr -d '[:space:]')
         uint "$_dt_gen_bytes" && [ "$_dt_gen_bytes" -le 16384 ] || { printf '0\n'; return; }
         _dt_gen_lines=0
         while IFS='=' read -r _dt_key _dt_value; do
@@ -41,7 +41,7 @@ cache_generation() {
 }
 read_cache_path() {
     [ -f "$1" ] && [ ! -L "$1" ] || return 1
-    _dt_bytes=$(wc -c < "$1" 2>/dev/null)
+    _dt_bytes=$(stat -c '%s' "$1" 2>/dev/null || wc -c < "$1" 2>/dev/null | tr -d '[:space:]')
     uint "$_dt_bytes" && [ "$_dt_bytes" -le 16384 ] || return 1
     dt_schema=; dt_fingerprint=; dt_user=; dt_sdk=; dt_percent=; dt_weight=
     dt_density=; dt_base=; dt_min=; dt_max=; dt_generation=0; _dt_lines=0

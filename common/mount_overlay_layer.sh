@@ -21,6 +21,17 @@ _ziyu_overlay_select_loop_mounter() {
     return 1
 }
 
+_ziyu_overlay_apply_loop_label() {
+    _loall_image="$1"
+    _loall_label="$2"
+    [ -n "$_loall_label" ] && [ -f "$_loall_image" ] && [ ! -L "$_loall_image" ] || return 1
+    command -v chcon >/dev/null 2>&1 || return 1
+    [ "$(getenforce 2>/dev/null)" != Disabled ] || return 1
+    chcon "$_loall_label" "$_loall_image" >/dev/null 2>&1 || return 1
+    _ziyu_mount_diag_log "overlay loop image label=$_loall_label image=$_loall_image"
+    return 0
+}
+
 _ziyu_overlay_mount_image() {
     if [ "${#1}" -ge 64 ]; then
         _ziyu_overlay_select_loop_mounter || {
@@ -105,7 +116,48 @@ _ziyu_overlay_prepare_ext4_layer() {
     _ziyu_mount_observe overlay-layer-format "$_ZIYU_OVERLAY_FORMATTER" -q -t ext4 -b 4096 -I 256 \
         -m 0 -N "$((_loel_entries + 128))" -O ^has_journal,^casefold \
         -d "$_loel_source" "$_loel_image" || { rm -f "$_loel_image" 2>/dev/null || true; return 1; }
-    _ziyu_overlay_mount_image "$_loel_image" "$_loel_layer" || { rm -f "$_loel_image" 2>/dev/null || true; return 1; }
+    _loel_tried_label=''
+    case "${ROOT_MANAGER:-}" in
+        KernelSU|KernelSU*|SukiSU|SukiSU*|FinaSU)
+            if _ziyu_overlay_apply_loop_label "$_loel_image" u:object_r:ksu_file:s0; then
+                _loel_tried_label=u:object_r:ksu_file:s0
+            elif _ziyu_overlay_apply_loop_label "$_loel_image" u:object_r:magisk_file:s0; then
+                _loel_tried_label=u:object_r:magisk_file:s0
+            fi
+            ;;
+        Magisk)
+            if _ziyu_overlay_apply_loop_label "$_loel_image" u:object_r:magisk_file:s0; then
+                _loel_tried_label=u:object_r:magisk_file:s0
+            fi
+            ;;
+        *)
+            if [ -n "${KSU_VER_CODE:-}${SUKISU_VER_CODE:-}" ]; then
+                if _ziyu_overlay_apply_loop_label "$_loel_image" u:object_r:ksu_file:s0; then
+                    _loel_tried_label=u:object_r:ksu_file:s0
+                elif _ziyu_overlay_apply_loop_label "$_loel_image" u:object_r:magisk_file:s0; then
+                    _loel_tried_label=u:object_r:magisk_file:s0
+                fi
+            elif [ -n "${MAGISK_VER_CODE:-}" ]; then
+                if _ziyu_overlay_apply_loop_label "$_loel_image" u:object_r:magisk_file:s0; then
+                    _loel_tried_label=u:object_r:magisk_file:s0
+                fi
+            fi
+            ;;
+    esac
+    _loel_mount_ok=0
+    if _ziyu_overlay_mount_image "$_loel_image" "$_loel_layer"; then
+        _loel_mount_ok=1
+    else
+        for _loel_label in u:object_r:ksu_file:s0 u:object_r:magisk_file:s0; do
+            [ "$_loel_label" != "$_loel_tried_label" ] || continue
+            _ziyu_overlay_apply_loop_label "$_loel_image" "$_loel_label" || continue
+            if _ziyu_overlay_mount_image "$_loel_image" "$_loel_layer"; then
+                _loel_mount_ok=1
+                break
+            fi
+        done
+    fi
+    [ "$_loel_mount_ok" = 1 ] || { rm -f "$_loel_image" 2>/dev/null || true; return 1; }
     printf '%s\n' "$_loel_layer" >> "$_lsme_mount_list" || {
         _ziyu_mount_observe overlay-layer-journal-cleanup _ziyu_umount_cmd "$_loel_layer"
         return 1

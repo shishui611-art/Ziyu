@@ -107,11 +107,25 @@ _uc_recover_pending() (
     ziyu_next_transaction_recover "$MODDIR"
 )
 
+_uc_rom_kind() {
+    for _ucr_file in "$CONFIG_DIR/device_font_inventory.json" "$CONFIG_DIR/device_font_topology.json"; do
+        [ -s "$_ucr_file" ] || continue
+        _ucr_val=$(sed -n 's/.*"romKind"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]*\)".*/\1/p' "$_ucr_file" 2>/dev/null | head -n1 | tr '[:upper:]' '[:lower:]')
+        if [ -n "$_ucr_val" ]; then
+            printf '%s\n' "$_ucr_val"
+            return 0
+        fi
+    done
+    printf 'generic\n'
+}
+
 _uc_legacy() {
     _ucl_font="$1"; _ucl_reason="$2"
     _ucl_warning=''
+    _ucl_direct=false
     case "$_ucl_reason" in
-        default-font|composite-runtime|composite-family|physical-continuous-switch|font-clipping-compatibility|scoped-script-font|color-text-font)
+        default-font|composite-runtime|composite-family|physical-continuous-switch|font-clipping-compatibility|scoped-script-font|color-text-font|oem-physical-safe-preferred)
+            _ucl_direct=true
             _uc_log "INFO compatibility path selected font=$_ucl_font reason=$_ucl_reason"
             ;;
         *)
@@ -140,7 +154,11 @@ _uc_legacy() {
             mv -f "$PROGRESS_FILE.warning.tmp.$$" "$PROGRESS_FILE.warning" || true
     fi
     _uc_write_state fallback "$_ucl_font" legacy "$_ucl_reason"
-    _uc_progress 25 "已切换兼容引擎，正在继续处理字体"
+    if [ "$_ucl_direct" = true ]; then
+        _uc_progress 12 "正在启动字体处理引擎"
+    else
+        _uc_progress 25 "已切换兼容引擎，正在继续处理字体"
+    fi
 
     # The physical publisher snapshots and supersedes queued selections only on commit.
     [ -f "$LEGACY_SWITCH" ] || {
@@ -260,6 +278,12 @@ _uc_switch() {
         return 1
     }
     export ZIYU_FONT_CLIP_ENABLED
+    ZIYU_PRESERVE_LINE_METRICS=0
+    if [ -f "$MODDIR/config/tools/preserve-line-metrics.conf" ] && [ ! -L "$MODDIR/config/tools/preserve-line-metrics.conf" ]; then
+        _uc_plm=$(sed -n 's/^enabled=//p' "$MODDIR/config/tools/preserve-line-metrics.conf" 2>/dev/null | head -n1 | tr -d ' \r')
+        [ "$_uc_plm" = 1 ] && ZIYU_PRESERVE_LINE_METRICS=1
+    fi
+    export ZIYU_PRESERVE_LINE_METRICS
     _uc_is_color=false
     if _uc_source_is_color "$_uc_font"; then
         _uc_is_color=true
@@ -299,6 +323,18 @@ _uc_switch() {
          [ ! -s "$CONFIG_DIR/universal-font-next.conf" ]; }; then
         _uc_legacy "$_uc_font" physical-continuous-switch
         return $?
+    fi
+
+    # ColorOS/OriginOS/HyperOS ship OEM XML routes (e.g. wght=1000 / italic) that
+    # reject ordinary CJK fonts in Universal and already run full physical-safe-v1
+    # (HarfBuzz native instancing, native-cff-v1 TTC, slot coverage, unchanged XML).
+    if [ "${ZIYU_FORCE_UNIVERSAL:-0}" != 1 ]; then
+        case "$(_uc_rom_kind)" in
+            coloros|originos|hyperos)
+                _uc_legacy "$_uc_font" oem-physical-safe-preferred
+                return $?
+                ;;
+        esac
     fi
 
     if ! _uc_precondition; then

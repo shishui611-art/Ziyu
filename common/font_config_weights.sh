@@ -46,7 +46,7 @@ _ziyu_config_weight_source() {
         "$_lcw_fonts/SourceSansPro-${_lcw_role}.ttf" \
         "$_lcw_fonts/NotoSans-${_lcw_role}.ttf"; do
         [ -s "$_lcw_file" ] || continue
-        _lcw_size=$(wc -c < "$_lcw_file" 2>/dev/null | tr -d '[:space:]')
+        _lcw_size=$(stat -c '%s' "$_lcw_file" 2>/dev/null || wc -c < "$_lcw_file" 2>/dev/null | tr -d '[:space:]')
         case "$_lcw_size" in ''|*[!0-9]*) _lcw_size=0 ;; esac
         [ "$_lcw_size" -ge 1024 ] || continue
         printf '%s\n' "$_lcw_file"
@@ -69,7 +69,7 @@ _ziyu_config_weight_source() {
         "$_lcw_fonts/NotoSansCJK-Regular.ttc" \
         "$_lcw_fonts/NotoSans-Regular.ttf"; do
         [ -s "$_lcw_file" ] || continue
-        _lcw_size=$(wc -c < "$_lcw_file" 2>/dev/null | tr -d '[:space:]')
+        _lcw_size=$(stat -c '%s' "$_lcw_file" 2>/dev/null || wc -c < "$_lcw_file" 2>/dev/null | tr -d '[:space:]')
         case "$_lcw_size" in ''|*[!0-9]*) _lcw_size=0 ;; esac
         [ "$_lcw_size" -ge 1024 ] || continue
         printf '%s\n' "$_lcw_file"
@@ -122,7 +122,7 @@ _ziyu_config_normalize_weight() {
         return 1
     fi
     chmod 0644 "$_lcw_output" 2>/dev/null || true
-    _lcw_size=$(wc -c < "$_lcw_output" 2>/dev/null | tr -d '[:space:]')
+    _lcw_size=$(stat -c '%s' "$_lcw_output" 2>/dev/null || wc -c < "$_lcw_output" 2>/dev/null | tr -d '[:space:]')
     case "$_lcw_size" in ''|*[!0-9]*) _lcw_size=0 ;; esac
     [ "$_lcw_size" -ge 1024 ]
 }

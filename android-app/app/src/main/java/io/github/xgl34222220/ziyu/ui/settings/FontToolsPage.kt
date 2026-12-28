@@ -15,10 +15,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import io.github.xgl34222220.ziyu.legacy.RootShell
+import io.github.xgl34222220.ziyu.FontItem
+import io.github.xgl34222220.ziyu.RootShell
 import io.github.xgl34222220.ziyu.ui.design.ZiyuButton
 import io.github.xgl34222220.ziyu.ui.design.ZiyuOutlinedButton
 import io.github.xgl34222220.ziyu.ui.design.ZiyuText
+import io.github.xgl34222220.ziyu.ui.theme.LocalZiyuPaletteTokens
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -148,16 +150,82 @@ internal fun ThemeStoreCard() {
     }
 }
 
-/** 字体工具：导入上限、锁屏时钟、主题商店字体等进阶设置集中在这里（Emoji 字体已迁至「字体库 → Emoji 字体」）。 */
+/** 保留字体原始行距：开启后跳过原厂行框覆写，让字体自身行距生效。 */
 @Composable
-internal fun FontToolsPage(libraryTools: @Composable () -> Unit = {}) {
+internal fun PreserveLineMetricsCard() {
+    var enabled by remember { mutableStateOf(false) }
+    var loaded by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    fun apply(value: Boolean) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            val result = RootShell.exec(
+                "sh /data/adb/modules/ziyu/common/app_bridge.sh preserve_line_metrics set ${if (value) "on" else "off"}",
+                timeoutMs = 8_000L,
+            )
+            val actual = result.stdout.lineSequence().map(String::trim).firstOrNull {
+                it == "enabled=1" || it == "enabled=0"
+            }
+            busy = false
+            message = if (result.code != 0 || actual == null) {
+                "设置未保存，请重试。"
+            } else {
+                enabled = actual == "enabled=1"
+                "已保存，重新应用字体后生效。"
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        val result = RootShell.exec(
+            "sh /data/adb/modules/ziyu/common/app_bridge.sh preserve_line_metrics get",
+            timeoutMs = 8_000L,
+        )
+        enabled = result.stdout.lineSequence().any { it.trim() == "enabled=1" }
+        loaded = true
+    }
+    SettingCard("保留字体原始行距") {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            ZiyuText(
+                if (enabled) "保留字体原本的行距和上下留白；若个别窄控件出现裁切，可切回系统对齐。"
+                else "按系统原厂行高对齐以减少裁切；开启后改用字体原本的行距。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ZiyuButton(onClick = { apply(!enabled) }, enabled = loaded && !busy) {
+                    ZiyuText(if (enabled) "改为系统行高对齐" else "开启保留原始行距")
+                }
+            }
+            if (message.isNotBlank()) ZiyuText(message, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+/** 字体工具：按「字体加工 / 应用偏好 / 字体库整理」三个区块分组展示。 */
+@Composable
+internal fun FontToolsPage(
+    fonts: List<FontItem> = emptyList(),
+    onFontsChanged: () -> Unit = {},
+    libraryTools: @Composable () -> Unit = {},
+) {
+    val tokens = LocalZiyuPaletteTokens.current
     Column(
         Modifier.fillMaxWidth().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        SettingCard("字体库工具") { libraryTools() }
-        FontImportLimitCard()
+        ZiyuText("字体加工", style = MaterialTheme.typography.titleSmall, color = tokens.textSecondary)
+        FontToolboxCard(fonts = fonts, onFontsChanged = onFontsChanged)
+        FontRenderTestCard()
+
+        ZiyuText("应用偏好", style = MaterialTheme.typography.titleSmall, color = tokens.textSecondary)
+        PreserveLineMetricsCard()
         KeepLockscreenCard()
         ThemeStoreCard()
+
+        ZiyuText("字体库整理", style = MaterialTheme.typography.titleSmall, color = tokens.textSecondary)
+        SettingCard("字体库工具") { libraryTools() }
+        FontImportLimitCard()
     }
 }

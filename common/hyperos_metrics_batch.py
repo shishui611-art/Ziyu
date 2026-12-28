@@ -16,7 +16,7 @@ import sys
 import tempfile
 import time
 
-from fontTools.ttLib import TTFont
+from fontTools.ttLib import TTFont, TTLibError
 from fontTools import subset
 from font_metrics_normalize import _device_build_key, _pick_face, _promote_os2_for_typo_metrics
 from font_slot_coverage import (is_han, is_cjk_routing_codepoint, remove_cjk_mappings,
@@ -187,19 +187,41 @@ def compact_routed_source(source: Path, output: Path, routing: frozenset[int],
                 finally:
                     native.close()
                 return output, removed
-        options = subset.Options()
-        options.legacy_cmap = True
-        options.symbol_cmap = True
-        options.name_IDs = ['*']
-        options.name_languages = ['*']
-        options.name_legacy = True
-        options.layout_features = ['*']
-        options.glyph_names = True
-        options.notdef_outline = True
-        worker = subset.Subsetter(options=options)
-        worker.populate(unicodes=points, glyphs=glyphs)
-        worker.subset(font)
-        font.save(output, reorderTables=False)
+        def _run_subset(target_font: TTFont, extra_drop: tuple[str, ...] = ()) -> None:
+            opts = subset.Options()
+            opts.legacy_cmap = True
+            opts.symbol_cmap = True
+            opts.name_IDs = ['*']
+            opts.name_languages = ['*']
+            opts.name_legacy = True
+            opts.layout_features = ['*']
+            opts.glyph_names = True
+            opts.notdef_outline = True
+            if extra_drop:
+                opts.drop_tables = list(opts.drop_tables) + list(extra_drop)
+            worker = subset.Subsetter(options=opts)
+            worker.populate(unicodes=points, glyphs=glyphs)
+            worker.subset(target_font)
+            target_font.save(output, reorderTables=False)
+
+        has_vertical = any(tag in font for tag in ('vhea', 'vmtx'))
+        try:
+            _run_subset(font)
+        except (AssertionError, ValueError, KeyError, IndexError, struct.error, TTLibError) as first_error:
+            output.unlink(missing_ok=True)
+            msg = str(first_error).lower()
+            if has_vertical or 'vmtx' in msg or 'vhea' in msg:
+                try:
+                    with TTFont(source, lazy=True, recalcBBoxes=False, recalcTimestamp=False, **kwargs) as retry_font:
+                        remove_cjk_mappings(retry_font, routing, stock_punctuation)
+                        _run_subset(retry_font, ('vhea', 'vmtx', 'VORG', 'VVAR'))
+                    return output, removed
+                except (AssertionError, ValueError, KeyError, IndexError, struct.error, TTLibError) as retry_error:
+                    output.unlink(missing_ok=True)
+                    print(f'[HYPEROS-COMPACT] 跳过供体精简，保留完整供体继续处理：{retry_error}', file=sys.stderr)
+                    return source, 0
+            print(f'[HYPEROS-COMPACT] 跳过供体精简，保留完整供体继续处理：{first_error}', file=sys.stderr)
+            return source, 0
     return output, removed
 
 
@@ -221,54 +243,58 @@ def write_metrics(source: Path, output: Path, contract: tuple,
         upem = int(head.unitsPerEm)
         if not 16 <= upem <= 16384:
             raise ValueError('源字体 unitsPerEm 无效')
-        scale = upem / contract[0]
-        values = [round(v * scale) for v in contract[1:9]]
-        if any(not -32768 <= v <= 32767 for v in values[:6]):
-            raise ValueError('原厂度量超出源字体数值范围')
-        if any(not 0 <= v <= 65535 for v in values[6:]):
-            raise ValueError('原厂 Win 度量超出源字体数值范围')
-        hhea.ascent, hhea.descent, hhea.lineGap = values[:3]
-        _promote_os2_for_typo_metrics(os2)
-        (os2.sTypoAscender, os2.sTypoDescender, os2.sTypoLineGap,
-         os2.usWinAscent, os2.usWinDescent) = values[3:]
-        os2.fsSelection = (os2.fsSelection & ~128) | (128 if contract[9] else 0)
+        preserve_line = os.environ.get('ZIYU_PRESERVE_LINE_METRICS') == '1'
         source_frame = (int(head.yMin), int(head.yMax))
-        if contract[10] is not None:
-            frame = tuple(round(v * scale) for v in contract[10])
-            if not all(-32768 <= v <= 32767 for v in frame):
-                raise ValueError('原厂上下边界超出源字体数值范围')
-            # Android UI compatibility envelope, deliberately not a recomputed
-            # outline union. Filling a small Clock/Roboto slot with a full CJK
-            # font otherwise changes includeFontPadding and vertical centering.
-            # The user's font and glyf/CFF/gvar remain untouched. Only staged
-            # HyperOS aliases receive this envelope; old/no stock stays explicit.
-            head.yMin, head.yMax = frame
         bottom_reason = 'stock-preserved'
         bottom_correction = 0
-        if align_bitmap_bottom and contract[-1] == 'stock' and contract[10] is not None:
-            # QQ draws @names at -fm.top into a ceil(bottom-top) bitmap. Its
-            # ALIGN_BOTTOM span does not extend the line's metrics, so excess
-            # (fm.bottom-fm.descent) shifts the name above the normal baseline.
-            # Change only the Latin layout envelope, never the glyph baseline.
-            descent = values[4] if contract[9] else values[1]
-            if descent < 0 and head.yMin < descent:
-                try:
-                    ink_bottom = _latin_ink_bottom(font)
-                except (KeyError, ValueError, IndexError, TypeError, struct.error):
-                    ink_bottom = None
-                if ink_bottom is None:
-                    bottom_reason = 'unproven-latin-ink-bounds'
-                elif ink_bottom < descent:
-                    bottom_reason = 'latin-descender-would-clip'
+        if preserve_line:
+            bottom_reason = 'source-metrics-preserved'
+        else:
+            scale = upem / contract[0]
+            values = [round(v * scale) for v in contract[1:9]]
+            if any(not -32768 <= v <= 32767 for v in values[:6]):
+                raise ValueError('原厂度量超出源字体数值范围')
+            if any(not 0 <= v <= 65535 for v in values[6:]):
+                raise ValueError('原厂 Win 度量超出源字体数值范围')
+            hhea.ascent, hhea.descent, hhea.lineGap = values[:3]
+            _promote_os2_for_typo_metrics(os2)
+            (os2.sTypoAscender, os2.sTypoDescender, os2.sTypoLineGap,
+             os2.usWinAscent, os2.usWinDescent) = values[3:]
+            os2.fsSelection = (os2.fsSelection & ~128) | (128 if contract[9] else 0)
+            if contract[10] is not None:
+                frame = tuple(round(v * scale) for v in contract[10])
+                if not all(-32768 <= v <= 32767 for v in frame):
+                    raise ValueError('原厂上下边界超出源字体数值范围')
+                # Android UI compatibility envelope, deliberately not a recomputed
+                # outline union. Filling a small Clock/Roboto slot with a full CJK
+                # font otherwise changes includeFontPadding and vertical centering.
+                # The user's font and glyf/CFF/gvar remain untouched. Only staged
+                # HyperOS aliases receive this envelope; old/no stock stays explicit.
+                head.yMin, head.yMax = frame
+            if align_bitmap_bottom and contract[-1] == 'stock' and contract[10] is not None:
+                # QQ draws @names at -fm.top into a ceil(bottom-top) bitmap. Its
+                # ALIGN_BOTTOM span does not extend the line's metrics, so excess
+                # (fm.bottom-fm.descent) shifts the name above the normal baseline.
+                # Change only the Latin layout envelope, never the glyph baseline.
+                descent = values[4] if contract[9] else values[1]
+                if descent < 0 and head.yMin < descent:
+                    try:
+                        ink_bottom = _latin_ink_bottom(font)
+                    except (KeyError, ValueError, IndexError, TypeError, struct.error):
+                        ink_bottom = None
+                    if ink_bottom is None:
+                        bottom_reason = 'unproven-latin-ink-bounds'
+                    elif ink_bottom < descent:
+                        bottom_reason = 'latin-descender-would-clip'
+                    else:
+                        bottom_correction = descent - head.yMin
+                        head.yMin = descent
+                        bottom_reason = 'latin-ui-bottom-to-descent'
                 else:
-                    bottom_correction = descent - head.yMin
-                    head.yMin = descent
-                    bottom_reason = 'latin-ui-bottom-to-descent'
-            else:
-                bottom_reason = 'no-excess-bottom-padding'
-        # MVAR can restore source line metrics at non-default variable weights.
-        if 'MVAR' in font:
-            del font['MVAR']
+                    bottom_reason = 'no-excess-bottom-padding'
+            # MVAR can restore source line metrics at non-default variable weights.
+            if 'MVAR' in font:
+                del font['MVAR']
         cmap_repair = _color_compat.repair_cmap_aliases(font) if _color_compat is not None else {'repaired': 0}
         cmap_repaired = int(cmap_repair.get('repaired', 0))
         removed = (remove_cjk_mappings(font, cjk_fallback_codepoints, stock_cjk_punctuation)
@@ -281,19 +307,23 @@ def write_metrics(source: Path, output: Path, contract: tuple,
         if metrics_io is None:
             font.save(output, reorderTables=False)
         else:
-            changed = ['head', 'hhea', 'OS/2']
+            changed = [] if preserve_line else ['head', 'hhea', 'OS/2']
             if removed or cmap_repaired:
                 changed.append('cmap')
-            metrics_io.save(font, output, identity, changed)
-            if not cjk_fallback_codepoints:
-                metrics_io.remember(font, identity)
+            if not changed:
+                font.save(output, reorderTables=False)
+            else:
+                metrics_io.save(font, output, identity, changed)
+                if not cjk_fallback_codepoints:
+                    metrics_io.remember(font, identity)
         if (file_identity(os.fstat(stream.fileno())) != identity
                 or file_identity(source.stat()) != identity):
             raise ValueError('源字体在度量处理过程中发生变化')
         color_preserved = bool(_color_compat.is_color_font(font)) if _color_compat is not None else ('SVG ' in font)
         report = {'sourceUpem': upem, 'sourceHead': list(source_frame),
                   'outputHead': [int(head.yMin), int(head.yMax)],
-                  'layoutBoundsSource': ('stock-line-descent' if bottom_correction else
+                  'layoutBoundsSource': ('preserved' if preserve_line else
+                                         'stock-line-descent' if bottom_correction else
                                          'stock' if contract[10] is not None else 'source'),
                   'bitmapBaselineCorrection': bottom_correction,
                   'bitmapBaselineReason': bottom_reason,

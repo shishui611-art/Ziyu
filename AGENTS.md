@@ -15,10 +15,12 @@
 
 ## 正式发布
 
-- 发布版本必须同步更新 `module.prop`、`config/version_notes.conf`、`更新日志/CHANGELOG.md` 和版本对应的 `更新日志/RELEASE_NOTES_ziyu-vX.Y.Z.md`。
-- Release notes 应总结新增、修复和优化，并基于上一个正式版本对比；历史设备观察不能写成当前版本真机验收。
-- 用户明确授权发布后，按 `docs/RELEASING.md` 推送 `main` 并等待 Release workflow；正式版本使用固定签名，ZIP 中 App 与已验证签名构建产物字节一致。
-- 设备矩阵只依据实际验收证据更新；待测时保留待测状态。正式发布的版本范围授权只允许通过 `config/stable_release_authorization.conf` 一次性绑定具体版本。
+- 发布版本必须同步更新 `module.prop`、`config/version_notes.conf`、`更新日志/CHANGELOG.md`、`更新日志/RELEASE_NOTES_ziyu-vX.Y.Z.md`、`README.md` 版本徽章、`docs/TEST_MATRIX.md`（未实测组合保留待测）与 `config/stable_release_authorization.conf`（一次性绑定本次具体版本）。
+- 推送前不要手动修改 `update.json`、`update-prerelease.json` 与 `config/stable_version_policy.json`；这些文件由 Release 工作流成功后的 `sync-update-metadata.yml` 自动同步。
+- Release notes 必须对比上一个正式版本（`config/stable_version_policy.json` 中的 `currentStable` / 最新正式 tag）汇总其间全部变更，简要说明升级、修复和优化的功能，并**单独特别标注提升用户体验的功能**；历史设备观察保持注明来源，待测项保持待测状态。
+- 新增 Xposed 钩子或反射入口类时，必须同步在 `android-app/app/proguard-rules.pro` 添加 `-keep` 规则，防止 Release R8 构建裁剪入口。
+- 用户明确授权发布后，按 `docs/RELEASING.md` 提交并推送包含 `module.prop` 变更的提交到 `main`，自动触发 `.github/workflows/release.yml`（`Publish signed release`）完成正式签名构建、ZIP 打包、创建不可变 tag `ziyu-vX.Y.Z` 与发布 GitHub Release；正式版本使用固定签名，ZIP 中 App 与已验证签名构建产物字节一致。
+- 设备矩阵只依据实际验收证据更新；待测时保留待测状态。
 
 ## 界面与文案
 
@@ -37,6 +39,7 @@
 
 ## 实现约束
 
+- **性能与体验底线**：后续每次功能迭代与优化都不得让应用字体变慢，不得降低已有使用体验，体验只能持续提升；新增能力默认保持零应用耗时增量或按需开启，不拖慢默认切字链路与开机 PID。
 - 修复必须针对实际故障原因和执行路径。新增错误提示、诊断字段或提前拦截只能作为辅助，不能代替实际问题的修复，也不能据此声称已修好。交付时说明实际改正的行为、仍存在的限制和未完成的设备验证。
 - 修复同时关注现有功能兼容、资源消耗和切换字体速度；优先减少重复复制、重复哈希及无必要等待，保留安全契约。性能改善只能依据同条件实测报告，不能从编译通过直接推断。
 - 挂载提供者适配只允许在用户请求的管理器重载阶段执行；逐项证明提供者身份、挂载来源、命名空间和清理结果。不得在普通状态读取或路由校验失败时全局卸载。提供者原生重载流程仍由管理器调度。

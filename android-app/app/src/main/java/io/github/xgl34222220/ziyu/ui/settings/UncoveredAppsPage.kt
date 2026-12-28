@@ -226,6 +226,9 @@ internal fun UncoveredAppsPage() {
                 }
             }
         }
+        if (selectedPackage.isNotBlank() && APP_PACKAGE_PATTERN.matches(selectedPackage)) item {
+            AppFontRuleEditorCard(selectedPackage)
+        }
         if (error.isNotBlank()) item {
             CoverageCard("检查未完成") { Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         }
@@ -351,7 +354,7 @@ private fun CoverageResultCard(result: AppCoverageResult, label: String) {
 }
 
 @Composable
-private fun CoverageCard(title: String, content: @Composable () -> Unit) {
+internal fun CoverageCard(title: String, content: @Composable () -> Unit) {
     val tokens = LocalZiyuPaletteTokens.current
     val layout = LocalZiyuThemeTokens.current.layout
     val style = LocalUiStyle.current

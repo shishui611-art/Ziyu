@@ -30,8 +30,10 @@ _srv_fail() {
         printf 'boot_id=%s\nstate=ppid-reset-failed\nreason=%s\n' "$_srv_boot" "$_srv_reason"
         printf 'pid_wrap_rc=%s\npid_wrap_state=%s\nzygote_service=%s\nold_zygote_pid=%s\n' \
             "$_srv_wrap_rc" "$_srv_wrap_state" "$_srv_service" "$_srv_old_pid"
+        [ -z "${_srv_pid:-}" ] || printf 'new_zygote_pid=%s\n' "$_srv_pid"
     } > "$_srv_file.tmp.$$" && mv -f "$_srv_file.tmp.$$" "$_srv_file"
-    printf '[SOFT-REBOOT] PPID reset verification failed: %s\n' "$_srv_reason" >> "$_srv_log" 2>/dev/null
+    printf '[SOFT-REBOOT] PPID reset verification failed: %s%s\n' \
+        "$_srv_reason" "${_srv_pid:+ new_pid=$_srv_pid}" >> "$_srv_log" 2>/dev/null
     exit 1
 }
 
@@ -41,14 +43,30 @@ while [ "$_srv_attempt" -lt 180 ]; do
     if [ "$(getprop sys.boot_completed 2>/dev/null)" = 1 ] && \
        { [ "$(getprop init.svc.zygote 2>/dev/null)" = running ] ||
          [ "$(getprop init.svc.zygote64 2>/dev/null)" = running ]; }; then
+        _srv_pid64=''; _srv_pid_any=''
         for _srv_candidate in $(pidof zygote64 zygote 2>/dev/null); do
             case "$_srv_candidate" in ''|*[!0-9]*) continue ;; esac
-            case "$(readlink "/proc/$_srv_candidate/exe" 2>/dev/null)" in
-                */app_process|*/app_process32|*/app_process64)
-                    _srv_pid=$_srv_candidate
-                    break ;;
+            _srv_exe=$(readlink "/proc/$_srv_candidate/exe" 2>/dev/null)
+            case "$_srv_exe" in
+                */app_process|*/app_process32|*/app_process64) ;;
+                *) continue ;;
+            esac
+            if [ -r "/proc/$_srv_candidate/status" ]; then
+                _srv_ppid=$(awk '/^PPid:[[:space:]]*/ { print $2; exit }' "/proc/$_srv_candidate/status" 2>/dev/null)
+                [ "$_srv_ppid" = 1 ] || continue
+            fi
+            if [ -z "$_srv_pid_any" ] || [ "$_srv_candidate" -lt "$_srv_pid_any" ] 2>/dev/null; then
+                _srv_pid_any=$_srv_candidate
+            fi
+            case "$_srv_exe" in
+                */app_process64)
+                    if [ -z "$_srv_pid64" ] || [ "$_srv_candidate" -lt "$_srv_pid64" ] 2>/dev/null; then
+                        _srv_pid64=$_srv_candidate
+                    fi
+                    ;;
             esac
         done
+        _srv_pid=${_srv_pid64:-$_srv_pid_any}
         [ -z "$_srv_pid" ] || break
     fi
     [ "${1:-}" != reconcile ] || exit 2

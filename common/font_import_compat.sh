@@ -105,8 +105,8 @@ EOF_SINGLE
     mkdir -p "$_dest_dir" 2>/dev/null || return 1
     _stem="${_dest_name%.*}"; _ext="${_dest_name##*.}"; _target="$_dest_dir/$_dest_name"; _n=2
     while [ -e "$_target" ]; do
-        _old_size=$(wc -c < "$_target" 2>/dev/null | tr -d '[:space:]')
-        _new_size=$(wc -c < "$_src" 2>/dev/null | tr -d '[:space:]')
+        _old_size=$(stat -c '%s' "$_target" 2>/dev/null || wc -c < "$_target" 2>/dev/null | tr -d '[:space:]')
+        _new_size=$(stat -c '%s' "$_src" 2>/dev/null || wc -c < "$_src" 2>/dev/null | tr -d '[:space:]')
         if [ "$_old_size" = "$_new_size" ] && cmp -s "$_target" "$_src" 2>/dev/null; then
             printf '%s\n' "$_target"
             return 0

@@ -278,13 +278,58 @@ ziyu_mount_verify_active() {
     return 1
 }
 
+_ziyu_mount_timeout_init() {
+    if [ -z "${_ZIYU_MOUNT_TIMEOUT_BIN+x}" ]; then
+        if command -v timeout >/dev/null 2>&1; then
+            _ZIYU_MOUNT_TIMEOUT_BIN=timeout
+        else
+            _ZIYU_MOUNT_TIMEOUT_BIN=''
+        fi
+    fi
+}
+
 _ziyu_mount_cmd() {
+    _ziyu_mount_timeout_init
     if [ -n "${ZIYU_SELF_MOUNT_COMMAND:-}" ]; then
-        "$ZIYU_SELF_MOUNT_COMMAND" "$@"
+        if [ -n "$_ZIYU_MOUNT_TIMEOUT_BIN" ]; then
+            "$_ZIYU_MOUNT_TIMEOUT_BIN" 8 "$ZIYU_SELF_MOUNT_COMMAND" "$@"
+            _zmc_rc=$?
+            if [ "$_zmc_rc" -eq 127 ]; then
+                "$ZIYU_SELF_MOUNT_COMMAND" "$@"
+            else
+                return "$_zmc_rc"
+            fi
+        else
+            "$ZIYU_SELF_MOUNT_COMMAND" "$@"
+        fi
     elif command -v mount >/dev/null 2>&1; then
-        mount "$@"
+        if [ -n "$_ZIYU_MOUNT_TIMEOUT_BIN" ]; then
+            "$_ZIYU_MOUNT_TIMEOUT_BIN" 8 mount "$@"
+            _zmc_rc=$?
+            if [ "$_zmc_rc" -eq 127 ]; then
+                mount "$@"
+            else
+                return "$_zmc_rc"
+            fi
+        else
+            mount "$@"
+        fi
     elif command -v toybox >/dev/null 2>&1; then
-        toybox mount "$@"
+        if [ -n "$_ZIYU_MOUNT_TIMEOUT_BIN" ]; then
+            "$_ZIYU_MOUNT_TIMEOUT_BIN" 8 toybox mount "$@"
+            _zmc_rc=$?
+            if [ "$_zmc_rc" -eq 127 ]; then
+                toybox mount "$@"
+            else
+                return "$_zmc_rc"
+            fi
+        else
+            toybox mount "$@"
+        fi
+    elif [ -x /data/adb/ap/bin/busybox ]; then
+        /data/adb/ap/bin/busybox mount "$@"
+    elif [ -x /data/adb/ksu/bin/busybox ]; then
+        /data/adb/ksu/bin/busybox mount "$@"
     elif [ -x /data/adb/magisk/busybox ]; then
         /data/adb/magisk/busybox mount "$@"
     elif command -v busybox >/dev/null 2>&1; then
@@ -301,6 +346,10 @@ _ziyu_umount_cmd() {
         umount "$@"
     elif command -v toybox >/dev/null 2>&1; then
         toybox umount "$@"
+    elif [ -x /data/adb/ap/bin/busybox ]; then
+        /data/adb/ap/bin/busybox umount "$@"
+    elif [ -x /data/adb/ksu/bin/busybox ]; then
+        /data/adb/ksu/bin/busybox umount "$@"
     elif [ -x /data/adb/magisk/busybox ]; then
         /data/adb/magisk/busybox umount "$@"
     elif command -v busybox >/dev/null 2>&1; then

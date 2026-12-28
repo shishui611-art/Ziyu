@@ -8,7 +8,15 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
-REVISION = 1
+REVISION = 2
+
+NON_FONT_ETC_DIRS = frozenset({
+    'security', 'cacerts', 'cacerts_google', 'selinux', 'permissions',
+    'sysconfig', 'init', 'vintf', 'firmware', 'wifi', 'bluetooth',
+    'audio', 'camera', 'media', 'sensors', 'nfc', 'aconfig',
+    'notice-files', 'textclassifier', 'tz', 'timezones', 'ppp',
+    'dhcpcd', 'gps', 'acdbdata', 'sound_trigger',
+})
 
 
 def getprop(name: str) -> str:
@@ -52,13 +60,27 @@ def walk(root: Path, depth: int = 4, limit: int = 8192):
             yield Path(directory) / name
 
 
-def xml_files(root: Path):
-    for path in walk(root):
-        name = path.name.lower()
-        relative = path.relative_to(root)
-        if (path.suffix.lower() == '.xml'
-                and ('font' in name or any('font' in p.lower() for p in relative.parts[:-1]))):
-            yield path
+def xml_files(root: Path, depth: int = 4, limit: int = 65536):
+    if not root.is_dir():
+        return
+    seen = 0
+    for directory, directories, files in os.walk(root, followlinks=False):
+        distance = len(Path(directory).relative_to(root).parts)
+        directories[:] = sorted(
+            d for d in directories
+            if distance < depth
+            and d.lower() not in NON_FONT_ETC_DIRS
+            and not (Path(directory) / d).is_symlink()
+        )
+        for name in sorted(files):
+            seen += 1
+            if seen > limit:
+                raise ValueError(f'目录扫描达到 {limit} 项上限：{root}')
+            path = Path(directory) / name
+            relative = path.relative_to(root)
+            if (path.suffix.lower() == '.xml'
+                    and ('font' in name.lower() or any('font' in p.lower() for p in relative.parts[:-1]))):
+                yield path
 
 
 def extra_roots(profile: str, partitions):

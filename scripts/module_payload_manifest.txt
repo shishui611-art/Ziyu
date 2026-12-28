@@ -294,6 +294,7 @@ common/font_verity.py
 common/font_verity.sh
 licenses/SukiSU-Ultra-GPL-3.0.txt
 licenses/SukiSU-Ultra-theme-port.json
+common/erofs_readonly_reader.py
 common/stock_readonly_view.py
 licenses/Font-preview-corpus.json
 licenses/Ziyu-mtz-format-reference.json
@@ -335,6 +336,8 @@ common/theme_store.sh
 common/theme_store.py
 common/font_expansion_guard.py
 licenses/Ziyu-theme-font-recovery.json
+common/font_toolbox.py
+common/font_toolbox.sh
 common/temporary_root_mode.sh
 common/ziyu_limits.py
 common/restore_stock_factory.sh

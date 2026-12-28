@@ -51,7 +51,7 @@ _ziyu_mount_diag_environment() {
     mkdir -p "${_lmde_file%/*}" 2>/dev/null || return 0
     _lmde_size=0
     if [ -s "$_lmde_file" ]; then
-        _lmde_size=$(wc -c < "$_lmde_file" 2>/dev/null)
+        _lmde_size=$(stat -c '%s' "$_lmde_file" 2>/dev/null || wc -c < "$_lmde_file" 2>/dev/null | tr -d '[:space:]')
     fi
     if [ "${_lmde_size:-0}" -gt 1048576 ] 2>/dev/null; then
         mv -f "$_lmde_file" "${_lmde_file}.previous" 2>/dev/null || true

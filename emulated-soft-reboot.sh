@@ -16,13 +16,33 @@ if [ "${ZIYU_KSU_POST_STOP_RELOAD:-0}" != 1 ]; then
     _zygote_service=''; _zygote_pid=''
     for _service in zygote64 zygote; do
         [ "$(getprop "init.svc.$_service" 2>/dev/null)" = running ] || continue
-        _pids=$(pidof "$_service" 2>/dev/null)
-        set -- $_pids
-        case "${1:-}" in ''|*[!0-9]*) continue ;; esac
         _zygote_service=$_service
-        _zygote_pid=$1
         break
     done
+    _zygote_pid64=''; _zygote_pid_any=''
+    for _candidate in $(pidof zygote64 zygote 2>/dev/null); do
+        case "$_candidate" in ''|*[!0-9]*) continue ;; esac
+        _candidate_exe=$(readlink "/proc/$_candidate/exe" 2>/dev/null)
+        case "$_candidate_exe" in
+            */app_process|*/app_process32|*/app_process64) ;;
+            *) continue ;;
+        esac
+        if [ -r "/proc/$_candidate/status" ]; then
+            _candidate_ppid=$(awk '/^PPid:[[:space:]]*/ { print $2; exit }' "/proc/$_candidate/status" 2>/dev/null)
+            [ "$_candidate_ppid" = 1 ] || continue
+        fi
+        if [ -z "$_zygote_pid_any" ] || [ "$_candidate" -lt "$_zygote_pid_any" ] 2>/dev/null; then
+            _zygote_pid_any=$_candidate
+        fi
+        case "$_candidate_exe" in
+            */app_process64)
+                if [ -z "$_zygote_pid64" ] || [ "$_candidate" -lt "$_zygote_pid64" ] 2>/dev/null; then
+                    _zygote_pid64=$_candidate
+                fi
+                ;;
+        esac
+    done
+    _zygote_pid=${_zygote_pid64:-$_zygote_pid_any}
     {
         printf 'boot_id=%s\nstate=cleanup-pending\nzygote_service=%s\nold_zygote_pid=%s\n' \
             "$_boot" "$_zygote_service" "$_zygote_pid"
@@ -40,8 +60,13 @@ if ! ziyu_soft_reboot_window_wait; then
         > "$MODDIR/config/temporary-root-soft-reboot.conf.tmp.$$" &&
         mv -f "$MODDIR/config/temporary-root-soft-reboot.conf.tmp.$$" \
             "$MODDIR/config/temporary-root-soft-reboot.conf"
-    printf '[SOFT-REBOOT] post-stop readiness failed: %s\n' "$ZIYU_SOFT_WINDOW_REASON" >&2
+    printf '[SOFT-REBOOT] post-stop readiness failed: %s (zygote=%s zygote_secondary=%s sec_pid=%s sec_exe=%s)\n' \
+        "$ZIYU_SOFT_WINDOW_REASON" "$(getprop init.svc.zygote 2>/dev/null)" \
+        "$(getprop init.svc.zygote_secondary 2>/dev/null)" "${_zsw_sec_pid:-}" "${_zsw_sec_exe:-}" >&2
     exit 1
+fi
+if [ "${ZIYU_SOFT_WINDOW_NOTE:-none}" != none ]; then
+    printf '[SOFT-REBOOT] post-stop window note: %s\n' "$ZIYU_SOFT_WINDOW_NOTE" >&2
 fi
 . "$MODDIR/common/font_live_state.sh" || exit 1
 _self_root="${ZIYU_SELF_MOUNT_STATE_ROOT:-$(ziyu_live_work_root)}"
@@ -54,6 +79,7 @@ _stage="$MODDIR/config/temporary-root-soft-reboot.conf"
 _state_boot=$(sed -n 's/^boot_id=//p' "$_state" 2>/dev/null | head -n1)
 _backend=$(sed -n 's/^active_backend=//p' "$_state" 2>/dev/null | head -n1)
 _provider=$(sed -n 's/^provider_id=//p' "$_state" 2>/dev/null | head -n1)
+_state_selected=$(sed -n 's/^selected_backend=//p' "$_state" 2>/dev/null | head -n1)
 _state_meta_ready=$(sed -n 's/^meta_ready=//p' "$_state" 2>/dev/null | head -n1)
 _state_nm_usable=$(sed -n 's/^nomount_kernel_usable=//p' "$_state" 2>/dev/null | head -n1)
 _state_meta_result=$(sed -n 's/^meta_result=//p' "$_state" 2>/dev/null | head -n1)
@@ -135,13 +161,12 @@ case "$_soft_meta" in
         ;;
 esac
 _soft_nomount_kernel_absent_this_boot() {
-    # Fail-closed guard: only skip NoMount rule cleanup when current-boot state
-    # proves NoMount never became ready/usable, no Ziyu NoMount ledger exists,
-    # active_backend is not external, AND a live kernel probe still fails now.
+    # Fail-closed guard: only skip NoMount rule cleanup when no Ziyu NoMount
+    # ledger exists, current-boot state proves external/nomount was never
+    # selected or activated, and a live kernel probe still fails now.
     [ ! -e "$MODDIR/.ziyu-state/nomount-rules.current" ] || return 1
     [ -n "$_boot" ] && [ "$_state_boot" = "$_boot" ] || return 1
-    [ "$_backend" != external ] || return 1
-    [ "$_state_meta_ready" = 0 ] && [ "$_state_nm_usable" = 0 ] || return 1
+    [ "$_backend" != external ] && [ "$_state_selected" != external ] || return 1
     case "$_state_meta_result" in
         not-selected|failed|unavailable|not-run|skipped) ;;
         *) return 1 ;;
@@ -153,7 +178,21 @@ _soft_nomount_kernel_absent_this_boot() {
     if [ -n "$_soft_nm_cli" ] && ziyu_nomount_kernel_probe "$_soft_nm_cli"; then
         return 1
     fi
-    return 0
+    if [ "$_state_meta_ready" = 0 ] && [ "$_state_nm_usable" = 0 ]; then
+        return 0
+    fi
+    # On default-font or self-mount boots before any NoMount probe runs,
+    # early scan leaves meta_ready=1 and nomount_kernel_usable=unknown/0.
+    # Allow cleanup skip when live CLI probe fails now, or when no custom
+    # font/external backend was ever activated in this boot.
+    case "$_state_selected:$_state_nm_usable" in
+        none:0|none:unknown|self:0|self:unknown)
+            [ "$_backend" = none ] && [ "$_state_meta_result" = not-run ] && return 0
+            [ -n "$_soft_nm_cli" ] || return 1
+            return 0
+            ;;
+    esac
+    return 1
 }
 if [ "$_provider" = nomount ] || [ -e "$MODDIR/.ziyu-state/nomount-rules.current" ]; then
     . "$MODDIR/common/mount_nomount_backend.sh" || _soft_fail 'nomount-cleanup-check-unavailable'

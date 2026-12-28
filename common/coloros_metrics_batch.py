@@ -381,11 +381,13 @@ def build(module: Path, stage: Path) -> dict:
                         compatible = None
                         compatibility_report = {}
                         compat_started = time.perf_counter()
+                        preserve_line = (os.environ.get('ZIYU_PRESERVE_LINE_METRICS') == '1'
+                                         and not font_clipping_compat.enabled())
                         # A verified stock-contract transplant already supplies
                         # the final OEM metrics. Patching the donor's headers
                         # first created disposable files and defeated reuse
                         # between aliases of the same immutable weight source.
-                        if not source.is_symlink():
+                        if not source.is_symlink() and not preserve_line:
                             candidate, candidate_report = slot_compat.prepare(source, report['slot'])
                             if candidate_report.get('slotCompatibility') in (
                                     'stock-contract-preserved', 'stock-preserved', 'variable-source-preserved'):
@@ -393,7 +395,7 @@ def build(module: Path, stage: Path) -> dict:
                         if compatible is None:
                             # Keep the established metrics-only path for missing
                             # snapshots, variable/color donors, unsupported stock
-                            # outlines, and legacy symlink aliases.
+                            # outlines, legacy symlink aliases, and preserve-line mode.
                             if metrics_details is None:
                                 cached = metrics_cache.get(key)
                                 if cached is not None:
@@ -407,11 +409,16 @@ def build(module: Path, stage: Path) -> dict:
                                         time.perf_counter() - write_started, 3)
                                     metrics_cache[key] = (output, metrics_details)
                             details = metrics_details
-                            compatible, compatibility_report = slot_compat.prepare(output, report['slot'])
+                            if preserve_line:
+                                compatible = output
+                                compatibility_report = {'slotCompatibility': 'source-metrics-preserved'}
+                            else:
+                                compatible, compatibility_report = slot_compat.prepare(output, report['slot'])
                         else:
                             details = {'metricsWriteSeconds': 0, 'metricsWriteSkipped': True,
                                        'removedCjkMappings': 0}
-                        report.update({'metricsSource': 'stock', 'referenceUpem': contract[0],
+                        report.update({'metricsSource': ('preserved' if preserve_line else 'stock'),
+                                       'referenceUpem': contract[0],
                                        'hhea': list(contract[1:4]), 'typo': list(contract[4:7]),
                                        'win': list(contract[7:9]), 'useTypoMetrics': contract[9], **details})
                         report.update(compatibility_report)

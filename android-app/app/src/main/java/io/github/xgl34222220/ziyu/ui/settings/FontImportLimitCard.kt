@@ -13,7 +13,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import io.github.xgl34222220.ziyu.legacy.RootShell
+import io.github.xgl34222220.ziyu.RootShell
 import io.github.xgl34222220.ziyu.ui.design.ZiyuSlider
 import io.github.xgl34222220.ziyu.ui.design.ZiyuText
 import kotlinx.coroutines.launch

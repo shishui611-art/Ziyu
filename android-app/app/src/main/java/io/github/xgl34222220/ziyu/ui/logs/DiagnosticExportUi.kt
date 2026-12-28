@@ -240,11 +240,25 @@ internal suspend fun exportSanitizedDiagnostic(context: Context): DiagnosticExpo
             head -c 8192 "${'$'}path" >> "${'$'}OUT"
             printf '\n' >> "${'$'}OUT"
         done
+        printf '\n[apatch-pre-mount-hook]\n' >> "${'$'}OUT"
+        ls -ldZ /data/adb/post-fs-data.d/ziyu-apatch-pre-mount.sh >> "${'$'}OUT" 2>&1
+        if [ -r /data/adb/post-fs-data.d/ziyu-apatch-pre-mount.sh ] && \
+           grep -qx '# ziyu-owned-apatch-pre-mount-v1' /data/adb/post-fs-data.d/ziyu-apatch-pre-mount.sh 2>/dev/null; then
+            head -n 12 /data/adb/post-fs-data.d/ziyu-apatch-pre-mount.sh >> "${'$'}OUT" 2>/dev/null
+        fi
+        [ ! -e /data/adb/.bind_mount_enable ] || ls -ld /data/adb/.bind_mount_enable >> "${'$'}OUT" 2>&1
+        ls -ldZ "${'$'}MOD/common" >> "${'$'}OUT" 2>&1
         printf '\n[mountify-scan-lock]\n' >> "${'$'}OUT"
         ls -ld /proc/1/root/dev/mountify_single_instance >> "${'$'}OUT" 2>&1
         printf '\n[nomount-native-boot-log]\n' >> "${'$'}OUT"
         if [ -r /data/adb/nomount/nomount.log ]; then
             tail -n 160 /data/adb/nomount/nomount.log | tail -c 65536 >> "${'$'}OUT"
+        else
+            printf 'unavailable\n' >> "${'$'}OUT"
+        fi
+        printf '\n[nomount-runtime-boot-log]\n' >> "${'$'}OUT"
+        if [ -r /data/adb/nomount/.runtime/boot.log ]; then
+            tail -n 160 /data/adb/nomount/.runtime/boot.log | tail -c 65536 >> "${'$'}OUT"
         else
             printf 'unavailable\n' >> "${'$'}OUT"
         fi

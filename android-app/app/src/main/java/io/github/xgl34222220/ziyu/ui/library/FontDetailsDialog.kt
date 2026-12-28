@@ -87,6 +87,7 @@ internal fun FontDetailsDialogRoute(
     onDismiss: () -> Unit,
     onApply: () -> Unit,
     customPreviewText: String = "",
+    applyFailedMessage: String = "",
     onGlyphPreview: () -> Unit = {},
     onDelete: () -> Unit = {},
 ) {
@@ -250,6 +251,34 @@ internal fun FontDetailsDialogRoute(
                 }
                 IconButton(onClick = sheetState::dismiss) {
                     Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = secondaryText)
+                }
+            }
+
+            if (applyFailedMessage.isNotBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = scheme.errorContainer,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "应用失败",
+                            color = scheme.onErrorContainer,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        SelectionContainer {
+                            Text(
+                                text = applyFailedMessage,
+                                color = scheme.onErrorContainer,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                            )
+                        }
+                    }
                 }
             }
 

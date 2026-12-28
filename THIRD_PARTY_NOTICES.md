@@ -26,7 +26,7 @@ v1.4.89 的 `common/font_clipping_variable.py` 为字域原创 GPL-3.0-only 运�
 
 原有 C 工具现在以 `system/bin/ziyud` 交付。`scripts/rebrand_cli.py` 固定原二进制 SHA-256 `eec2861c7b014afd880aebac2038ba12fef01c1444e7a3137ce4fd8b31632d46`，仅将 6 处旧品牌帮助文案替换成等长 UTF-8 字域文案；输出 SHA-256 为 `44ce5305bea6a743a278bd6c955bccd5e2a752a22a38a2cee2084ab5c249e27c`。该脚本提供可复现的修改源码，构建时检查输出摘要；原工具版权、GPL 来源和许可继续保留，未宣称重新实现或升级其字体引擎。
 
-`common/stock_readonly_view.py` 为字域原创 GPL-3.0-only 运行文件，许可证见 [Ziyu-GPL-3.0.txt](licenses/Ziyu-GPL-3.0.txt)。它调用设备已有的 Linux 命名空间、loop 与只读 EROFS 挂载接口及系统 losetup，未引入或打包新的第三方库、分区镜像或字体。
+`common/stock_readonly_view.py` 与 `common/erofs_readonly_reader.py` 为字域原创 GPL-3.0-only 运行文件，许可证见 [Ziyu-GPL-3.0.txt](licenses/Ziyu-GPL-3.0.txt)。前者调用设备已有的 Linux 命名空间、loop 与只读 EROFS 挂载接口及系统 losetup；后者在内核 loop/直接挂载不可用时直接在用户态解析已校验的只读 EROFS 块设备（可选通过 `ctypes` 调用设备已有 `liblz4.so` 及 Python 标准库 `zlib`/`lzma`），未引入或打包新的第三方库、分区镜像或字体。
 
 
 ## Xposed API 82（仅用于编译）
@@ -226,3 +226,8 @@ v1.5.4 新增 `common/font_script_support.py`、`common/font_default_restore.py`
 ## 软重启 PID 适配（v1.5.46）
 
 `native/pid-wrap/pid_wrap.c` 参考 youfeng11/soft_restart_fix v1.2.2 的 PID 回绕方案，固定提交 `a6748afcbed704a0e85089fed868381e8b4a5e4e`，采用 Apache-2.0。保留许可证于 `licenses/soft_restart_fix-APACHE-2.0.txt`，来源和改动见 `licenses/Ziyu-soft-reboot-pid.json`。本地 NDK 构建记录随运行文件交付。没有引入上游无界 fallback 或另建可见模块。
+
+## 离线字体加工工具箱、通用应用内字体接管与渲染测试（v1.7.7）
+
+- `common/font_toolbox.py`、`common/font_toolbox.sh`、`AppFontRuleHook.java`、`AppFontRulesStore.kt`、`FontToolboxCard.kt`、`FontRenderTestSheet.kt` 为本项目原创 GPL-3.0-only 实现，复用已有 CPython、FontTools、HarfBuzz 原生实例化桥、Android `Paint.hasGlyph` 及编译期 Xposed API 82，未引入新第三方二进制或运行库。
+- 冒号垂直居中、轻量 `.booting` 开机救砖哨兵、按应用规则拦截与扫描、Magisk 卸载延迟恢复 GMS 及九档渲染对照等思路参考公开同类项目设计并独立编写，未复制外部源码。

@@ -482,7 +482,10 @@ def _font_root_names(root: FontRoot) -> tuple[Path, ...]:
     return (root.logical, *aliases.get(root.logical, ()))
 
 
-DATA_FONT_LINK_ROOTS = frozenset({Path('/data/format_unclear/font')})
+DATA_FONT_LINK_ROOTS = frozenset({
+    Path('/data/format_unclear/font'),
+    Path('/data/vfonts'),
+})
 
 
 def _stock_font_path(root: FontRoot, actual: Path, roots: Iterable[FontRoot],
@@ -530,9 +533,10 @@ def _stock_font_path(root: FontRoot, actual: Path, roots: Iterable[FontRoot],
                 continue
             break
         else:
-            # ColorOS routes some ROM aliases through data symlinks back into
-            # system fonts. Read only the link here. The next hop must still
-            # resolve to a regular file in a selected stock view.
+            # ColorOS (/data/format_unclear/font) and OriginOS (/data/vfonts)
+            # route some ROM aliases through data symlinks back into system
+            # fonts. Read only the link here. The next hop must still resolve
+            # to a regular file in a selected stock view.
             if routing_links is None or logical.parent not in DATA_FONT_LINK_ROOTS:
                 raise InventoryError(f"原厂字体链接离开已验证的字体分区：{logical}")
             try:

@@ -143,7 +143,16 @@ _diag_dump_once() {
         printf '\n[font preload companion markers]\n'
         ls -ld /data/adb/modules/ziyu-font-preload/disable /data/adb/modules/ziyu-font-preload/remove 2>&1
         _diag_emit_file 'APatch pre-mount preparation' "$MODDIR/config/apatch-pre-mount.conf"
+        printf '\n[apatch-pre-mount-hook]\n'
+        ls -ldZ /data/adb/post-fs-data.d/ziyu-apatch-pre-mount.sh 2>&1
+        if [ -r /data/adb/post-fs-data.d/ziyu-apatch-pre-mount.sh ] && \
+           grep -qx '# ziyu-owned-apatch-pre-mount-v1' /data/adb/post-fs-data.d/ziyu-apatch-pre-mount.sh 2>/dev/null; then
+            head -n 12 /data/adb/post-fs-data.d/ziyu-apatch-pre-mount.sh 2>/dev/null
+        fi
+        [ ! -e /data/adb/.bind_mount_enable ] || ls -ld /data/adb/.bind_mount_enable 2>&1
+        ls -ldZ "$MODDIR/common" 2>&1
         _diag_emit_file 'NoMount native boot log' /data/adb/nomount/nomount.log 160
+        _diag_emit_file 'NoMount runtime boot log' /data/adb/nomount/.runtime/boot.log 160
         _diag_emit_file 'provider publication receipt' "$MODDIR/.ziyu-state/provider-published.conf"
         _diag_emit_file 'provider reload check' "$MODDIR/config/provider-reload-check.conf"
         _diag_emit_file 'soft reboot cycle' "$MODDIR/config/temporary-root-soft-reboot.conf"

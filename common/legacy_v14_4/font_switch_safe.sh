@@ -189,6 +189,7 @@ safe_mapper_identity() {
                          "$MODDIR/common/composite_collection_build.sh" \
                          "$MODDIR/common/composite_collection_contract.py" \
                          "$MODDIR/common/stock_font_snapshot.py" \
+                         "$MODDIR/common/erofs_readonly_reader.py" \
                          "$MODDIR/common/stock_readonly_view.py" \
                          "$MODDIR/common/font_live_payload.py" \
                          "$MODDIR/common/font_source_profile.py" \
@@ -332,6 +333,7 @@ safe_switch_cache_context() {
         printf '%s\n' "$_sck_rom"
         printf '%s\n' "$_sck_mapper"
         printf 'font-clipping:%s\n' "${ZIYU_FONT_CLIP_ENABLED:-0}"
+        printf 'preserve-line-metrics:%s\n' "${ZIYU_PRESERVE_LINE_METRICS:-0}"
     } | safe_hash_stream) || return 1
     [ -n "$_sck_key" ]
 }
@@ -989,8 +991,18 @@ switch_font() {
         fi
         case "$ZIYU_FONT_CLIP_ENABLED" in 0|1) ;; *) safe_error '防裁切配置无效'; return 1 ;; esac
         export ZIYU_FONT_CLIP_ENABLED
+        if [ -z "${ZIYU_PRESERVE_LINE_METRICS:-}" ]; then
+            ZIYU_PRESERVE_LINE_METRICS=0
+            if [ -f "$MODDIR/config/tools/preserve-line-metrics.conf" ] && [ ! -L "$MODDIR/config/tools/preserve-line-metrics.conf" ]; then
+                _plm_val=$(sed -n 's/^enabled=//p' "$MODDIR/config/tools/preserve-line-metrics.conf" 2>/dev/null | head -n1 | tr -d ' \r')
+                [ "$_plm_val" = 1 ] && ZIYU_PRESERVE_LINE_METRICS=1
+            fi
+        fi
+        case "$ZIYU_PRESERVE_LINE_METRICS" in 0|1) ;; *) ZIYU_PRESERVE_LINE_METRICS=0 ;; esac
+        export ZIYU_PRESERVE_LINE_METRICS
     else
         ZIYU_FONT_CLIP_ENABLED=0; export ZIYU_FONT_CLIP_ENABLED
+        ZIYU_PRESERVE_LINE_METRICS=0; export ZIYU_PRESERVE_LINE_METRICS
     fi
     _active_label="${ZIYU_SWITCH_ACTIVE_LABEL:-$_font}"
     [ -n "$_active_label" ] || _active_label="$_font"
@@ -1162,7 +1174,7 @@ switch_font() {
         if [ "$FONT_APPLY_MODE" = global ] && [ -f "$MODDIR/common/slot_coverage.sh" ] && [ -d "$SYSTEM_FONTS_DIR" ]; then
             progress 82 '正在核对字体槽位'
             . "$MODDIR/common/slot_coverage.sh"
-            ZIYU_SLOT_PREPARE_STOCK=1 ziyu_slot_coverage_expand "$MODDIR" "$SYSTEM_FONTS_DIR" "$SYSTEM_FONTS_DIR" || {
+            ZIYU_SLOT_PREPARE_STOCK=1 ZIYU_SLOT_TARGET_FONT="$_active_label" ziyu_slot_coverage_expand "$MODDIR" "$SYSTEM_FONTS_DIR" "$SYSTEM_FONTS_DIR" || {
                 safe_error '字体扩展核验失败，当前字体保持不变'; return 1;
             }
         fi

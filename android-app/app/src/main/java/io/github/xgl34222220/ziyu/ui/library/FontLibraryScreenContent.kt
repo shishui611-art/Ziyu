@@ -269,6 +269,7 @@ internal fun FontLibraryPageContent(
                 previewText = state.previewText,
                 selecting = selecting,
                 selected = font.id in selectedIds,
+                applyFailedMessage = state.failedApplyMessages[font.id].orEmpty(),
                 onClick = {
                     if (selecting) {
                         selectedIds = if (font.id in selectedIds) selectedIds - font.id else selectedIds + font.id
@@ -314,15 +315,24 @@ private fun LibraryFontCard(
     previewText: String,
     selecting: Boolean,
     selected: Boolean,
+    applyFailedMessage: String = "",
     onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val tokens = LocalZiyuPaletteTokens.current
+    val hasApplyFailure = applyFailedMessage.isNotBlank()
     ZiyuCard(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = tokens.cardBackground),
-        border = BorderStroke(if (selected) 2.dp else .5.dp, if (selected) scheme.primary else scheme.outlineVariant),
+        border = BorderStroke(
+            if (selected) 2.dp else if (hasApplyFailure) 1.dp else .5.dp,
+            when {
+                selected -> scheme.primary
+                hasApplyFailure -> scheme.error.copy(alpha = .55f)
+                else -> scheme.outlineVariant
+            },
+        ),
     ) {
         Column(Modifier.fillMaxWidth()) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -375,6 +385,26 @@ private fun LibraryFontCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (hasApplyFailure) {
+                ZiyuText(
+                    "应用失败",
+                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 4.dp),
+                    color = scheme.error,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (applyFailedMessage.trim() != "应用失败") {
+                    ZiyuText(
+                        applyFailedMessage,
+                        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 2.dp),
+                        color = scheme.error.copy(alpha = .85f),
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             if (!selecting) {
                 ZiyuTextButton(onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)) {
                     ZiyuText("选择操作", fontSize = 13.sp)

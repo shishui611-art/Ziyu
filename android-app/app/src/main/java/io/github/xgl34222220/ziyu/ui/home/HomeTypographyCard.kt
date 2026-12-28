@@ -12,6 +12,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -34,6 +37,16 @@ internal fun HomeTypographyCard(state: HomeUiState, actions: HomeActions) {
     val enabled = values != null && !data.loading && !data.saving && !state.taskRunning && state.rootGranted
     val dirty = values != null && density != values.density
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, state.moduleInstalled, state.rootGranted) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && state.moduleInstalled && state.rootGranted && !data.saving) {
+                actions.refreshTypography()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     ZiyuCard(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = palette.cardBackground, contentColor = palette.textPrimary),
@@ -85,6 +98,10 @@ internal fun HomeTypographyCard(state: HomeUiState, actions: HomeActions) {
                     ) { ZiyuText("刷新 DPI") }
                 }
             }
+            ZiyuText(
+                "单个字体的视觉大小、粗细与行距可在「设置 → 字体工具」中微调，不影响系统设置。",
+                style = MaterialTheme.typography.bodySmall, color = palette.textSecondary,
+            )
             ZiyuOutlinedButton(onClick = {
                 val opened = runCatching { context.startActivity(android.content.Intent("android.settings.FONT_SIZE_SETTINGS")) }.isSuccess
                 if (!opened) runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_DISPLAY_SETTINGS)) }

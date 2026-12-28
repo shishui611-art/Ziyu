@@ -14,6 +14,7 @@ import fcntl
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import struct
 import subprocess
@@ -34,6 +35,8 @@ class StockReadonlyView:
         self.libc = None
         self.base = None
         self.views = {}
+        self.erofs_readers = {}
+        self.erofs_roots = {}
         self.owned = []
 
     @staticmethod
@@ -135,12 +138,18 @@ class StockReadonlyView:
             raise StockViewIntegrityError('stock scan namespace did not change')
         if libc.mount(None, b'/', None, 16384 | (1 << 18), None) != 0:
             raise OSError(ctypes.get_errno(), 'cannot isolate stock scan mount propagation')
+        self._ensure_base()
+        self.libc = libc
+
+    def _ensure_base(self) -> Path:
+        if self.base is not None:
+            return self.base
         parent = Path('/data/adb/ziyu/stock-readonly')
         parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if parent.is_symlink():
             raise StockViewIntegrityError('stock view parent must not be a link')
         self.base = Path(tempfile.mkdtemp(prefix=f'{os.getpid()}-', dir=parent))
-        self.libc = libc
+        return self.base
 
     @staticmethod
     def _module_root() -> Path:
@@ -250,7 +259,14 @@ class StockReadonlyView:
             return False
         return True
 
-    def pick(self, logical: Path) -> Path | None:
+    def pick(
+        self,
+        logical: Path,
+        *,
+        wanted_names: set[str] | frozenset[str] | None = None,
+        target_subdir: str | None = None,
+        metadata_only: bool = False,
+    ) -> Path | None:
         """Accept only the current PID 1 read-only ROM block source."""
         logical = logical.resolve()
         candidates = self._candidate_stock_mounts(logical, Path('/proc/1/mountinfo').read_text())
@@ -271,11 +287,11 @@ class StockReadonlyView:
             return None
         fstype, device, info, backing_block_size, relative = selected_mount
         key = (str(device), fstype)
-        if key not in self.views:
+        if key not in self.views and key not in self.erofs_roots:
             self._isolate()
-            target = self.base / f'view-{len(self.owned)}'
+            target = self._ensure_base() / f'view-{len(self.owned)}'
             mount_data = b'noload' if fstype == 'ext4' else None
-            record = {'target': target, 'fd': None, 'mounted': False}
+            record = {'target': target, 'fd': None, 'mounted': False, 'erofs_root': None}
             self.owned.append(record)
             target_created = False
             loop_error: Exception | None = None
@@ -311,6 +327,7 @@ class StockReadonlyView:
                 record['mounted'] = True
                 if target.stat().st_dev == info.st_rdev:
                     raise StockViewIntegrityError('stock view reused the redirected device')
+                self.views[key] = target
             except (OSError, subprocess.SubprocessError) as error:
                 loop_error = error
                 if record['fd'] is not None:
@@ -324,10 +341,45 @@ class StockReadonlyView:
                         target_created = True
                     if self._mount_direct_device(device, target, fstype, info, mount_data):
                         record['mounted'] = True
+                        self.views[key] = target
+                        loop_error = None
+                if loop_error is not None and fstype == 'erofs':
+                    try:
+                        from erofs_readonly_reader import ErofsBlockReader
+                        reader = ErofsBlockReader(device)
+                    except OSError as erofs_error:
+                        loop_error = OSError(
+                            getattr(loop_error, 'errno', None) or getattr(erofs_error, 'errno', None),
+                            f'{loop_error}; userspace erofs reader failed: {erofs_error}',
+                        )
+                    else:
+                        if not target_created:
+                            target.mkdir(mode=0o700)
+                            target_created = True
+                        record['erofs_root'] = target
+                        self.erofs_readers[key] = reader
+                        self.erofs_roots[key] = target
                         loop_error = None
             if loop_error is not None:
                 raise loop_error
-            self.views[key] = target
+        if key in self.erofs_roots:
+            erofs_root = self.erofs_roots[key]
+            reader = self.erofs_readers[key]
+            target_rel = (relative / target_subdir) if target_subdir else relative
+            if wanted_names is None and not metadata_only and target_subdir is None and len(target_rel.parts) < 2:
+                raise OSError(errno.EIO, 'cannot materialize entire EROFS partition without scope')
+            materialized = reader.materialize_directory(
+                target_rel,
+                erofs_root,
+                wanted_names=wanted_names,
+                metadata_only=metadata_only,
+            )
+            if materialized is None:
+                return None
+            selected = erofs_root / relative
+            if not selected.resolve().is_relative_to(erofs_root.resolve()):
+                raise StockViewIntegrityError('stock view directory escapes its verified filesystem')
+            return selected if selected.is_dir() else None
         view_root = self.views[key]
         selected = view_root / relative
         # Parent links must not escape into the active redirected namespace.
@@ -337,7 +389,24 @@ class StockReadonlyView:
 
     def close(self):
         failures = []
+        for reader in list(self.erofs_readers.values()):
+            try:
+                reader.close()
+            except OSError as error:
+                failures.append(str(error))
+        self.erofs_readers.clear()
+        self.erofs_roots.clear()
         for record in reversed(self.owned):
+            erofs_root = record.get('erofs_root')
+            if erofs_root is not None:
+                try:
+                    if erofs_root.is_symlink() or self.base is None or erofs_root.parent != self.base:
+                        raise StockViewIntegrityError(f'unsafe erofs stock root: {erofs_root}')
+                    shutil.rmtree(erofs_root)
+                except OSError as error:
+                    if error.errno not in (errno.ENOENT,):
+                        failures.append(str(error))
+                continue
             target = record['target']
             if record['mounted'] and self.libc.umount2(os.fsencode(target), 0) != 0:
                 failures.append(f'cannot release owned stock mount: {target}')

@@ -56,7 +56,7 @@ fi
 if [ -d "$MODDIR/.ziyu-payload" ]; then
     for _pf_pdir in "$MODDIR/.ziyu-payload"/*/; do
         [ -d "$_pf_pdir" ] || continue
-        [ -z "$(ls -A "$_pf_pdir" 2>/dev/null)" ] && rmdir "$_pf_pdir" 2>/dev/null
+        rmdir "$_pf_pdir" 2>/dev/null || true
     done
 fi
 
@@ -64,9 +64,9 @@ fi
 for _pf_part in system system_ext product vendor odm oem mi_ext cust hw_product \
     my_product my_engineering my_company my_preload my_region my_stock \
     oplus_product oplus_engineering oplus_version oplus_region; do
-    [ -d "$MODDIR/$_pf_part" ] && [ -z "$(ls -A "$MODDIR/$_pf_part" 2>/dev/null)" ] && rm -rf "$MODDIR/$_pf_part" 2>/dev/null
+    [ -d "$MODDIR/$_pf_part" ] && rmdir "$MODDIR/$_pf_part" 2>/dev/null || true
     # nested-system 发布留下的空 system/<partition> 也清掉。
-    [ -d "$MODDIR/system/$_pf_part" ] && [ -z "$(ls -A "$MODDIR/system/$_pf_part" 2>/dev/null)" ] && rmdir "$MODDIR/system/$_pf_part" 2>/dev/null
+    [ -d "$MODDIR/system/$_pf_part" ] && rmdir "$MODDIR/system/$_pf_part" 2>/dev/null || true
 done
 
 # 新增设置统一放在 config/tools/；旧版本散落在 config/ 下的迁移过来。
@@ -135,6 +135,80 @@ type ziyu_boot_profile_mark >/dev/null 2>&1 && ziyu_boot_profile_mark "$MODDIR" 
 # 轻量启动：不再在开机阶段做 OTA/开机保护判定，避免拉长 zygote 前的启动窗口。
 # 清理旧版本/上一轮同 boot_id 遗留的 current-boot 拦截记录，避免已放行的启动仍被状态接口判为 blocked。
 rm -f "$MODDIR/config/boot-safety-current-boot.conf" 2>/dev/null || true
+# 读取可选的轻量开机救砖开关；未开启时零额外进程派生。
+_br_enabled=0
+if [ -s "$MODDIR/config/tools/boot-rescue.conf" ] && [ ! -L "$MODDIR/config/tools/boot-rescue.conf" ]; then
+    while IFS='=' read -r _br_k _br_v || [ -n "$_br_k" ]; do
+        [ "$_br_k" = enabled ] && [ "$_br_v" = 1 ] && _br_enabled=1
+    done < "$MODDIR/config/tools/boot-rescue.conf"
+fi
+# 轻量启动默认关闭自动停用；安全释放旧版本遗留且 token 完全匹配的 ota_hold 自有 disable。
+if [ "$_br_enabled" = 0 ] && [ -e "$MODDIR/disable" ] && [ ! -L "$MODDIR/disable" ] && \
+   [ -f "$MODDIR/config/boot-safety-disable-owner.conf" ] && [ ! -L "$MODDIR/config/boot-safety-disable-owner.conf" ]; then
+    _od_schema=''; _od_kind=''; _od_token=''
+    while IFS='=' read -r _od_k _od_v || [ -n "$_od_k" ]; do
+        case "$_od_k" in
+            schema) _od_schema=$_od_v ;;
+            kind) _od_kind=$_od_v ;;
+            token) _od_token=$_od_v ;;
+        esac
+    done < "$MODDIR/config/boot-safety-disable-owner.conf"
+    if [ "$_od_schema" = ziyu-boot-disable-owner-v1 ] && [ "$_od_kind" = ota_hold ] && [ -n "$_od_token" ]; then
+        _od_file_token=''
+        IFS= read -r _od_file_token < "$MODDIR/disable" 2>/dev/null || _od_file_token=''
+        if [ "$_od_file_token" = "$_od_token" ]; then
+            rm -f "$MODDIR/disable" "$MODDIR/config/boot-safety-disable-owner.conf" 2>/dev/null || true
+            printf '[BOOT-OTA-GUARD] retired stale owned ota_hold disable in lightweight boot\n' \
+                >> "$MODDIR/logs/boot-ota-guard.log" 2>/dev/null || true
+        fi
+    fi
+fi
+# 极轻量可选 .booting 哨兵：仅开启后监控新字体首次开机。
+if [ "$_br_enabled" = 1 ] && [ -n "${_pf_active:-}" ] && [ "$_pf_active" != default ]; then
+    _br_boot_now=''
+    IFS= read -r _br_boot_now < /proc/sys/kernel/random/boot_id 2>/dev/null || _br_boot_now=''
+    if [ -f "$MODDIR/config/.booting-sentinel" ] && [ ! -L "$MODDIR/config/.booting-sentinel" ]; then
+        _br_prev_boot=''
+        IFS= read -r _br_prev_boot < "$MODDIR/config/.booting-sentinel" 2>/dev/null || _br_prev_boot=''
+        _br_prev_ok=0
+        if [ -n "$_br_prev_boot" ] && [ -f "$MODDIR/logs/boot-rescue-events.log" ]; then
+            while IFS= read -r _br_ev || [ -n "$_br_ev" ]; do
+                case "$_br_ev" in
+                    *"boot=$_br_prev_boot finish"*) _br_prev_ok=1; break ;;
+                esac
+            done < "$MODDIR/logs/boot-rescue-events.log"
+        fi
+        if [ "$_br_prev_ok" = 0 ]; then
+            _br_cnt=0
+            [ -f "$MODDIR/config/boot-rescue-count.conf" ] && \
+                IFS= read -r _br_cnt < "$MODDIR/config/boot-rescue-count.conf" 2>/dev/null || true
+            case "$_br_cnt" in ''|*[!0-9]*) _br_cnt=0 ;; esac
+            _br_cnt=$((_br_cnt + 1))
+            printf '%s\n' "$_br_cnt" > "$MODDIR/config/boot-rescue-count.conf" 2>/dev/null || true
+            printf '%s\n' "$_pf_active" > "$MODDIR/config/boot-rescue-last-good.conf" 2>/dev/null || true
+            rm -f "$MODDIR/config/.booting-sentinel" 2>/dev/null || true
+            if [ "$_br_cnt" -ge 2 ]; then
+                _br_token="ziyu-boot-guard-v1:boot_rescue:${_br_boot_now:-unknown}:$$"
+                (umask 077; printf 'schema=ziyu-boot-disable-owner-v1\nkind=boot_rescue\ntoken=%s\n' "$_br_token" \
+                    > "$MODDIR/config/boot-safety-disable-owner.conf") 2>/dev/null || true
+                (umask 077; printf '%s\n' "$_br_token" > "$MODDIR/disable") 2>/dev/null || true
+                printf 'boot_id=%s\ncount=%s\naction=disabled\nfont=%s\n' "${_br_boot_now:-unknown}" "$_br_cnt" "$_pf_active" \
+                    > "$MODDIR/config/boot-rescue-rescued.conf" 2>/dev/null || true
+            else
+                printf 'boot_id=%s\ncount=%s\naction=restored-default\nfont=%s\n' "${_br_boot_now:-unknown}" "$_br_cnt" "$_pf_active" \
+                    > "$MODDIR/config/boot-rescue-rescued.conf" 2>/dev/null || true
+                if [ -f "$MODDIR/common/restore_stock_factory.sh" ]; then
+                    MODDIR="$MODDIR" MODULE_DIR="$MODDIR" \
+                        sh "$MODDIR/common/restore_stock_factory.sh" "$MODDIR" >/dev/null 2>&1 || true
+                fi
+                printf 'default\n' > "$MODDIR/config/active_font.conf" 2>/dev/null || true
+            fi
+            exit 0
+        fi
+        rm -f "$MODDIR/config/.booting-sentinel" 2>/dev/null || true
+    fi
+    [ -z "$_br_boot_now" ] || printf '%s\n' "$_br_boot_now" > "$MODDIR/config/.booting-sentinel" 2>/dev/null || true
+fi
 type ziyu_boot_profile_mark >/dev/null 2>&1 && ziyu_boot_profile_mark "$MODDIR" ota-guard-skipped
 
 # APatch scans providers before module post-fs-data. Its owned common hook
@@ -145,8 +219,11 @@ if [ -f "$MODDIR/common/apatch_boot_prepare.sh" ]; then
         _zap_identity && _zap_module_safe "$MODDIR" || exit 1
     elif ziyu_apatch_boot_ready "$MODDIR" "$(cat /proc/sys/kernel/random/boot_id | tr -d '\r\n')"; then
         printf '[APATCH-PRE-MOUNT] reusing preparation; provider has already scanned this generation\n' >> "$MODDIR/logs/mount-backend.log"
-        MODDIR="$MODDIR" MODULE_DIR="$MODDIR" sh "$MODDIR/common/mount_backend_runtime.sh" hook post-fs-data
+        MODDIR="$MODDIR" MODULE_DIR="$MODDIR" sh "$MODDIR/common/mount_backend_runtime.sh" hook post-fs-data >> "$MODDIR/logs/mount-backend.log" 2>&1
         exit $?
+    elif _zap_identity; then
+        printf '[APATCH-PRE-MOUNT] pre-mount receipt unavailable in post-fs-data; ensuring common hook for next boot\n' >> "$MODDIR/logs/mount-backend.log"
+        ziyu_apatch_hook_install "$MODDIR" >/dev/null 2>&1 || true
     fi
 fi
 

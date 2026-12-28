@@ -278,7 +278,7 @@ fi
 [ -n "$source_path" ] || { fail_json "未指定待导入文件"; exit 0; }
 trusted_source "$source_path" || { fail_json "导入来源目录不受信任"; exit 0; }
 [ -f "$source_path" ] || { fail_json "待导入文件不存在"; exit 0; }
-_bytes=$(wc -c < "$source_path" 2>/dev/null | tr -d '[:space:]')
+_bytes=$(stat -c '%s' "$source_path" 2>/dev/null || wc -c < "$source_path" 2>/dev/null | tr -d '[:space:]')
 case "$_bytes" in ''|*[!0-9]*) _bytes=0 ;; esac
 [ "$_bytes" -gt 0 ] && [ "$_bytes" -le "$MAX_BYTES" ] || { fail_json "文件为空或超过 $((MAX_BYTES / 1024 / 1024)) MB 限制"; exit 0; }
 [ -n "$display_name" ] || display_name=$(basename "$source_path")

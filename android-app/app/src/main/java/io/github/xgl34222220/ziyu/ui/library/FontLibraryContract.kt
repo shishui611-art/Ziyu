@@ -44,6 +44,7 @@ internal data class FontLibraryUiState(
     val filter: FontLibraryFilter = FontLibraryFilter.ALL,
     val sort: FontLibrarySort = FontLibrarySort.ACTIVE_FIRST,
     val previewText: String = "",
+    val failedApplyMessages: Map<String, String> = emptyMap(),
 )
 
 @Immutable
@@ -139,5 +140,6 @@ internal fun ZiyuViewModel.toFontLibraryUiState(pageActive: Boolean = true): Fon
         variableCount = allFonts.count { it.variable },
         multiWeightCount = allFonts.count { !it.variable && it.weights.size >= 2 },
         visibleCount = visibleFonts.size,
+        failedApplyMessages = failedFontApplications,
     )
 }

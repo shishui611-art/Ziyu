@@ -126,8 +126,8 @@ ziyu_manager_backend_verify() {
         _zmb_visible="/system/fonts/$_zmb_name"
         _zmb_total=$((_zmb_total + 1))
         [ -f "$_zmb_visible" ] || continue
-        _zmb_s1=$(wc -c < "$_zmb_file" 2>/dev/null | tr -d ' ')
-        _zmb_s2=$(wc -c < "$_zmb_visible" 2>/dev/null | tr -d ' ')
+        _zmb_s1=$(stat -c '%s' "$_zmb_file" 2>/dev/null || wc -c < "$_zmb_file" 2>/dev/null | tr -d '[:space:]')
+        _zmb_s2=$(stat -c '%s' "$_zmb_visible" 2>/dev/null || wc -c < "$_zmb_visible" 2>/dev/null | tr -d '[:space:]')
         [ -n "$_zmb_s1" ] && [ "$_zmb_s1" = "$_zmb_s2" ] || continue
         if [ "$_zmb_hashed" -lt 3 ]; then
             _zmb_hashed=$((_zmb_hashed + 1))

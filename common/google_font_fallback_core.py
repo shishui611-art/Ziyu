@@ -287,6 +287,13 @@ class Android:
             return True
         cmd_prefix = ['nsenter', '-t', str(pid), '-m', '--'] if pid != os.getpid() else []
         try:
+            # Prefer a single bind,ro mount syscall; fall back to bind + remount on older kernels.
+            single = subprocess.run(
+                cmd_prefix + ['mount', '-o', 'bind,ro', str(source), str(target)],
+                capture_output=True, text=True, timeout=8,
+            )
+            if single.returncode == 0 and _same_inode(source, proc_target):
+                return True
             r1 = subprocess.run(
                 cmd_prefix + ['mount', '--bind', str(source), str(target)],
                 capture_output=True, text=True, timeout=8,

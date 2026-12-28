@@ -38,9 +38,14 @@ fi
 [ -f "$MODDIR/common/mount_compat.sh" ] && . "$MODDIR/common/mount_compat.sh"
 [ -f "$MODDIR/common/mount_self_backend.sh" ] && . "$MODDIR/common/mount_self_backend.sh"
 [ -f "$MODDIR/common/font_boot_state.sh" ] && . "$MODDIR/common/font_boot_state.sh"
+[ -f "$MODDIR/common/font_live_state.sh" ] && . "$MODDIR/common/font_live_state.sh"
 
 ziyu_font_rebuild_marker_reconcile >/dev/null 2>&1 || true
-_lfbc_active=$(head -n1 "$MODDIR/config/active_font.conf" 2>/dev/null | tr -d '\r\n')
+if type ziyu_current_payload_font >/dev/null 2>&1; then
+    _lfbc_active=$(ziyu_current_payload_font "$MODDIR")
+else
+    _lfbc_active=$(head -n1 "$MODDIR/config/active_font.conf" 2>/dev/null | tr -d '\r\n')
+fi
 [ -n "$_lfbc_active" ] || _lfbc_active=default
 if [ "$_lfbc_active" != default ]; then
     # The physical compatibility compositor has its own mount-confirmation

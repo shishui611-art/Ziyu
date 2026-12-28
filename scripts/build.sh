@@ -82,8 +82,13 @@ test -s "$PAYLOAD_MANIFEST"
 while IFS= read -r path || [ -n "$path" ]; do
   case "$path" in ''|\#*) continue ;; esac
   [ -e "$ROOT/$path" ] || { echo "Missing payload manifest entry: $path" >&2; exit 69; }
-  mkdir -p "$(dirname "$STAGE/$path")"
-  cp -a "$ROOT/$path" "$STAGE/$path"
+  if [ -d "$ROOT/$path" ] && [ ! -L "$ROOT/$path" ]; then
+    mkdir -p "$STAGE/$path"
+    cp -a "$ROOT/$path/." "$STAGE/$path/"
+  else
+    mkdir -p "$(dirname "$STAGE/$path")"
+    cp -a "$ROOT/$path" "$STAGE/$path"
+  fi
 done < "$PAYLOAD_MANIFEST"
 [ ! -f "$STAGE/config/version_notes.conf" ] || sed -i "s/^version=.*/version=$ZIYU_VERSION/" "$STAGE/config/version_notes.conf"
 

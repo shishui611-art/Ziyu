@@ -176,11 +176,11 @@ internal enum class SettingsSection(
     SAFETY("安全与维护", "字体加载检查、冲突与安全清理", Icons.Rounded.Security, .96f),
     FONT_RULES("保留原厂字体", "选择不替换的字体", Icons.Rounded.Build, .96f),
     CLIPPING("字体防裁切", "改善文字顶部或底部被截断的问题", Icons.Rounded.Tune, 1.00f),
-    BOOT_SAFETY("开机保护", "查看保护状态与解除保护", Icons.Rounded.Security, .96f),
-    APP_COVERAGE("检查应用字体", "字体没变化时，查找原因", Icons.Rounded.Search, .98f),
+    BOOT_SAFETY("开机保护", "轻量防卡死、保护状态与原厂重扫", Icons.Rounded.Security, .96f),
+    APP_COVERAGE("检查应用字体", "排查未变化原因与应用内接管规则", Icons.Rounded.Search, .98f),
     GOOGLE("Google 字体兼容", "英文或数字恢复默认时使用", Icons.Rounded.Build, .96f),
     STORAGE("文件与配置位置", "管理字体文件与 DPI 配置", Icons.Rounded.Backup, 1.08f),
-    TOOLS("字体工具", "预览、导出与字体库整理", Icons.Rounded.Build, .96f),
+    TOOLS("字体工具", "行距、加工工具箱与字体库整理", Icons.Rounded.Build, .96f),
     TEMP_ROOT("临时 Root", "软重启与字体加载", Icons.Rounded.RestartAlt, .96f),
     BACKUP("备份与恢复", "完整备份字域数据和组合方案", Icons.Rounded.Backup, 1.08f),
     UPDATE("模块更新", "GitHub 正式版模块与更新说明", Icons.Rounded.SystemUpdate, 1.03f),
@@ -203,9 +203,10 @@ internal fun AppearanceSettingsRoute(
     requestedSection: SettingsSection? = null,
     onSectionOpened: () -> Unit = {},
     otaRecoveryRequired: Boolean = false,
+    onTemporaryRootChanged: (Boolean) -> Unit = {},
     fontLibraryTools: @Composable () -> Unit = {},
 ) {
-    SettingsHubRoute(settings, actions, onOpenTasks, onDetailChanged, active, currentFontLabel, fonts, currentFontId, fontBusy, fontLoading, onLoadFonts, onOpenFontLibrary, fontLibraryTools, requestedSection, onSectionOpened, otaRecoveryRequired)
+    SettingsHubRoute(settings, actions, onOpenTasks, onDetailChanged, active, currentFontLabel, fonts, currentFontId, fontBusy, fontLoading, onLoadFonts, onOpenFontLibrary, fontLibraryTools, requestedSection, onSectionOpened, otaRecoveryRequired, onTemporaryRootChanged)
 }
 
 @Composable
@@ -226,6 +227,7 @@ internal fun SettingsHubRoute(
     requestedSection: SettingsSection? = null,
     onSectionOpened: () -> Unit = {},
     otaRecoveryRequired: Boolean = false,
+    onTemporaryRootChanged: (Boolean) -> Unit = {},
 ) {
     val model: SystemCenterViewModel = viewModel()
     var sectionName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -317,8 +319,10 @@ internal fun SettingsHubRoute(
                             item { UserStorageCard() }
                             item { DisplayConfigStorageCard() }
                         }
-                        SettingsSection.TOOLS -> pageList { item { FontToolsPage(fontLibraryTools) } }
-                        SettingsSection.TEMP_ROOT -> pageList { item { TempRootPage() } }
+                        SettingsSection.TOOLS -> pageList {
+                            item { FontToolsPage(fonts = fonts, onFontsChanged = onLoadFonts, libraryTools = fontLibraryTools) }
+                        }
+                        SettingsSection.TEMP_ROOT -> pageList { item { TempRootPage(onTemporaryRootChanged) } }
                         SettingsSection.BACKUP -> pageList { item { FullBackupCard(settings, actions) } }
                         SettingsSection.UPDATE -> UpdatePage(model)
                     }
@@ -357,12 +361,17 @@ internal fun SettingsHome(
         item {
             SettingsOverviewCard(h, currentFontLabel) { onOpenSection(SettingsSection.OVERVIEW) }
         }
-        item { SettingsSectionLabel("你的字域", "") }
+        item { SettingsSectionLabel("个性与提醒") }
         item {
             SettingsGroup {
                 SettingsNavigationRow(
                     section = SettingsSection.APPEARANCE,
                     onClick = { onOpenSection(SettingsSection.APPEARANCE) },
+                )
+                SettingsDivider()
+                SettingsNavigationRow(
+                    section = SettingsSection.NOTIFICATIONS,
+                    onClick = { onOpenSection(SettingsSection.NOTIFICATIONS) },
                 )
                 SettingsDivider()
                 SettingsNavigationRow(
@@ -374,24 +383,52 @@ internal fun SettingsHome(
                 )
             }
         }
-        item { SettingsSectionLabel("管理与维护") }
+        item { SettingsSectionLabel("字体与排版") }
         item {
             SettingsGroup {
-                val sections = listOf(
-                    SettingsSection.TEMP_ROOT,
+                listOf(
+                    SettingsSection.TOOLS,
                     SettingsSection.CLIPPING,
                     SettingsSection.FONT_RULES,
-                    SettingsSection.NOTIFICATIONS,
-                    SettingsSection.BACKUP,
-                    SettingsSection.UPDATE,
+                ).forEachIndexed { index, section ->
+                    if (index > 0) SettingsDivider()
+                    SettingsNavigationRow(section = section, onClick = { onOpenSection(section) })
+                }
+            }
+        }
+        item { SettingsSectionLabel("应用兼容与排查") }
+        item {
+            SettingsGroup {
+                listOf(
+                    SettingsSection.APP_COVERAGE,
+                    SettingsSection.GOOGLE,
+                ).forEachIndexed { index, section ->
+                    if (index > 0) SettingsDivider()
+                    SettingsNavigationRow(section = section, onClick = { onOpenSection(section) })
+                }
+            }
+        }
+        item { SettingsSectionLabel("系统与安全保护") }
+        item {
+            SettingsGroup {
+                listOf(
+                    SettingsSection.TEMP_ROOT,
                     SettingsSection.BOOT_SAFETY,
                     SettingsSection.SAFETY,
-                    SettingsSection.GOOGLE,
-                    SettingsSection.APP_COVERAGE,
-                    SettingsSection.TOOLS,
+                ).forEachIndexed { index, section ->
+                    if (index > 0) SettingsDivider()
+                    SettingsNavigationRow(section = section, onClick = { onOpenSection(section) })
+                }
+            }
+        }
+        item { SettingsSectionLabel("数据与更新") }
+        item {
+            SettingsGroup {
+                listOf(
                     SettingsSection.STORAGE,
-                )
-                sections.forEachIndexed { index, section ->
+                    SettingsSection.BACKUP,
+                    SettingsSection.UPDATE,
+                ).forEachIndexed { index, section ->
                     if (index > 0) SettingsDivider()
                     SettingsNavigationRow(
                         section = section,

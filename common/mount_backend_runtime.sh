@@ -384,25 +384,50 @@ _lbr_prepare_overlay_provider_image() (
     fi
     _lbr_log "[PROVIDER-IMAGE] prepare stage=$_lbr_stage provider=$_lbr_overlay_dir image=$_lbr_overlay_image target=$_lbr_overlay_target namespace=$_lbr_overlay_namespace"
     _lbr_overlay_mount_rc=0
-    _ziyu_mount_cmd -t ext4 -o loop,rw,noatime "$_lbr_overlay_image" "$_lbr_overlay_target" >>"$_lbr_log" 2>&1 || _lbr_overlay_mount_rc=$?
-    if [ "$_lbr_overlay_mount_rc" -eq 0 ] &&
-       _lbr_overlay_image_matches "$_lbr_overlay_target" &&
-       [ -w "$_lbr_overlay_target" ] &&
-       [ "$_lbr_overlay_identity" = "$(stat -c '%d:%i:%s' "$_lbr_overlay_image" 2>/dev/null)" ] &&
-       _ziyu_meta_active_identity "$_lbr_overlay_dir" && _ziyu_meta_enabled "$_lbr_overlay_dir" &&
-       [ "$_lbr_overlay_namespace" = "$(readlink /proc/self/ns/mnt 2>/dev/null)" ] &&
-       [ "$_lbr_overlay_namespace" = "$(readlink /proc/1/ns/mnt 2>/dev/null)" ]; then
-        _lbr_log '[PROVIDER-IMAGE] content image verified; native provider scan pending'
-        return 0
-    fi
-    # This hook owns only the mount it just attempted. Never clean provider
-    # partition overlays or an image that was already mounted on entry.
-    if ziyu_mountpoint_ready "$_lbr_overlay_target" &&
-       _lbr_overlay_image_matches "$_lbr_overlay_target" &&
-       [ "$_lbr_overlay_namespace" = "$(readlink /proc/self/ns/mnt 2>/dev/null)" ] &&
-       [ "$_lbr_overlay_namespace" = "$(readlink /proc/1/ns/mnt 2>/dev/null)" ]; then
-        _ziyu_umount_cmd "$_lbr_overlay_target" >>"$_lbr_log" 2>&1
-    fi
+    _lbr_overlay_attempt=1
+    while [ "$_lbr_overlay_attempt" -le 2 ]; do
+        _lbr_overlay_mount_rc=0
+        _ziyu_mount_cmd -t ext4 -o loop,rw,noatime "$_lbr_overlay_image" "$_lbr_overlay_target" >>"$_lbr_log" 2>&1 || _lbr_overlay_mount_rc=$?
+        if [ "$_lbr_overlay_mount_rc" -eq 0 ] &&
+           _lbr_overlay_image_matches "$_lbr_overlay_target" &&
+           [ -w "$_lbr_overlay_target" ] &&
+           [ "$_lbr_overlay_identity" = "$(stat -c '%d:%i:%s' "$_lbr_overlay_image" 2>/dev/null)" ] &&
+           _ziyu_meta_active_identity "$_lbr_overlay_dir" && _ziyu_meta_enabled "$_lbr_overlay_dir" &&
+           [ "$_lbr_overlay_namespace" = "$(readlink /proc/self/ns/mnt 2>/dev/null)" ] &&
+           [ "$_lbr_overlay_namespace" = "$(readlink /proc/1/ns/mnt 2>/dev/null)" ]; then
+            _lbr_log '[PROVIDER-IMAGE] content image verified; native provider scan pending'
+            return 0
+        fi
+        # This hook owns only the mount it just attempted. Never clean provider
+        # partition overlays or an image that was already mounted on entry.
+        if ziyu_mountpoint_ready "$_lbr_overlay_target" &&
+           _lbr_overlay_image_matches "$_lbr_overlay_target" &&
+           [ "$_lbr_overlay_namespace" = "$(readlink /proc/self/ns/mnt 2>/dev/null)" ] &&
+           [ "$_lbr_overlay_namespace" = "$(readlink /proc/1/ns/mnt 2>/dev/null)" ]; then
+            _ziyu_umount_cmd "$_lbr_overlay_target" >>"$_lbr_log" 2>&1
+        fi
+        if ziyu_mountpoint_ready "$_lbr_overlay_target"; then
+            _lbr_log '[PROVIDER-IMAGE] preparation failed; owned image cleanup unconfirmed'
+            return 2
+        fi
+        if [ "$_lbr_overlay_attempt" -eq 1 ] &&
+           command -v chcon >/dev/null 2>&1 &&
+           [ "$(getenforce 2>/dev/null)" != Disabled ] &&
+           [ ! -L "$_lbr_overlay_image" ] &&
+           [ "$_lbr_overlay_identity" = "$(stat -c '%d:%i:%s' "$_lbr_overlay_image" 2>/dev/null)" ]; then
+            _lbr_overlay_label=$(ls -Zd "$_lbr_overlay_image" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^[^:]+:[^:]+:[^:]+:/) {print $i; exit}}')
+            case "$_lbr_overlay_label" in
+                *:system_file:*|*:adb_data_file:*)
+                    if chcon u:object_r:ksu_file:s0 "$_lbr_overlay_image" >/dev/null 2>&1; then
+                        _lbr_log "[PROVIDER-IMAGE] relabeled image from $_lbr_overlay_label to u:object_r:ksu_file:s0; retrying rw loop mount"
+                        _lbr_overlay_attempt=2
+                        continue
+                    fi
+                    ;;
+            esac
+        fi
+        break
+    done
     if ziyu_mountpoint_ready "$_lbr_overlay_target"; then
         _lbr_log '[PROVIDER-IMAGE] preparation failed; owned image cleanup unconfirmed'
         return 2
@@ -437,8 +462,19 @@ _lbr_nomount_runtime_ready() {
     if [ "$_lbr_selected" = self ]; then
         # Observe the API without changing the recorded provider exclusion that
         # belongs to the user's self-mount selection.
-        ziyu_nomount_kernel_probe "$META_NOMOUNT_CLI"
-        return $?
+        if [ -z "$META_NOMOUNT_CLI" ]; then
+            META_READY=0
+            META_USABLE_REASON=nomount-cli-unavailable
+            return 1
+        fi
+        if ziyu_nomount_kernel_probe "$META_NOMOUNT_CLI"; then
+            META_READY=1
+            META_USABLE_REASON=nomount-runtime-ready
+            return 0
+        fi
+        META_READY=0
+        META_USABLE_REASON=nomount-runtime-api-unavailable
+        return 1
     fi
     if [ -z "$META_NOMOUNT_CLI" ]; then
         META_READY=0
@@ -459,6 +495,19 @@ _lbr_nomount_runtime_ready() {
         if [ "$_lbr_stage" = post-mount ] && [ -e /data/adb/nomount/.booting ]; then
             PROVIDER_REASON=nomount-provider-scan-in-progress
             return 2
+        fi
+        if [ "$_lbr_stage" = service ] && [ -e /data/adb/nomount/.booting ]; then
+            _lbr_nm_wait=0
+            _lbr_log '[NoMount] waiting for /data/adb/nomount/.booting to clear in service stage'
+            while [ -e /data/adb/nomount/.booting ] && [ "$_lbr_nm_wait" -lt 10 ]; do
+                sleep 1
+                _lbr_nm_wait=$((_lbr_nm_wait + 1))
+            done
+            if [ -e /data/adb/nomount/.booting ]; then
+                _lbr_log "[NoMount] /data/adb/nomount/.booting still present after ${_lbr_nm_wait}s"
+            else
+                _lbr_log "[NoMount] /data/adb/nomount/.booting cleared after ${_lbr_nm_wait}s"
+            fi
         fi
         return 0
     fi
@@ -876,7 +925,8 @@ _ziyu_mount_backend_hook_body() {
         # to self-mount. That kernel mount survives within the boot, so reclaim
         # it before re-selecting a provider; otherwise the stale overlay shadows
         # the provider and later diagnostics disagree.
-        if [ "$ZIYU_BACKEND_SELECTED_BACKEND" = self ] || [ "$ZIYU_BACKEND_ACTIVE_BACKEND" = self ]; then
+        if [ "$ZIYU_BACKEND_BOOT_ID" = "$_lbr_boot" ] && \
+           { [ "$ZIYU_BACKEND_SELECTED_BACKEND" = self ] || [ "$ZIYU_BACKEND_ACTIVE_BACKEND" = self ]; }; then
             _lbr_restore_boot_choice
             if ! _lbr_rollback_self_attempt; then
                 _lbr_log '[RE-DETECT] 旧自挂载回收未确认，保留自挂载并等待下次启动'

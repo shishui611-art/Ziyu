@@ -102,7 +102,7 @@ _gfp_hash_text() {
 }
 
 _gfp_size() {
-    wc -c < "$1" 2>/dev/null | tr -d '[:space:]'
+    stat -c '%s' "$1" 2>/dev/null || wc -c < "$1" 2>/dev/null | tr -d '[:space:]'
 }
 
 _gfp_valid_font() {

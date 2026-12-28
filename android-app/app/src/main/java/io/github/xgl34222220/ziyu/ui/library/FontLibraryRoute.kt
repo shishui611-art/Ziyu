@@ -103,6 +103,7 @@ internal fun FontLibraryRoute(
             pending = state.activeFontPending,
             busy = state.operationBusy,
             customPreviewText = customPreviewText,
+            applyFailedMessage = state.failedApplyMessages[font.id].orEmpty(),
             onGlyphPreview = { detailFont = null; previewFont = font },
             onDismiss = { detailFont = null },
             onApply = { detailFont = null; actions.apply(font) },

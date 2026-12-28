@@ -16,9 +16,21 @@ _zap_manifest_hash() {
         printf 'none\n'
     fi
 }
+_zap_env_apatch() {
+    [ -z "${MAGISK_VER_CODE:-}${SUKISU_VER_CODE:-}" ] || return 1
+    if [ -n "${KSU_VER_CODE:-}" ] && [ -z "${APATCH_VER_CODE:-}" ]; then
+        return 1
+    fi
+    if [ -n "${APATCH_VER_CODE:-}" ]; then
+        return 0
+    fi
+    case "$(printf '%s' "${APATCH:-}" | tr '[:upper:]' '[:lower:]')" in
+        ''|0|false|no|off|disabled) return 1 ;;
+        *) return 0 ;;
+    esac
+}
 _zap_identity() {
-    case "${APATCH:-}" in true|1) ;; *) return 1 ;; esac
-    [ -z "${KSU_VER_CODE:-}${MAGISK_VER_CODE:-}${SUKISU_VER_CODE:-}" ] || return 1
+    _zap_env_apatch || return 1
     [ "$(id -u)" = 0 ] && [ "$(getprop sys.boot_completed 2>/dev/null)" != 1 ] || return 1
     _zap_ns=$(readlink /proc/1/ns/mnt 2>/dev/null)
     [ -n "$_zap_ns" ] && [ "$(readlink /proc/self/ns/mnt 2>/dev/null)" = "$_zap_ns" ]
@@ -26,7 +38,14 @@ _zap_identity() {
 _zap_module_safe() {
     case "$1" in /data/adb/modules/ziyu|/data/adb/modules_update/ziyu) ;; *) return 1 ;; esac
     [ -d "$1" ] && [ ! -L "$1" ] && [ "$(readlink -f "$1")" = "$1" ] || return 1
-    for _zap_child in common config logs .ziyu-state; do
+    if [ -L "$1/common" ]; then
+        [ ! -L "$1/data" ] && [ -d "$1/data/common" ] && [ ! -L "$1/data/common" ] || return 1
+        [ "$(readlink "$1/common" 2>/dev/null)" = data/common ] || return 1
+        [ "$(readlink -f "$1/common" 2>/dev/null)" = "$1/data/common" ] || return 1
+    else
+        [ -d "$1/common" ] || return 1
+    fi
+    for _zap_child in config logs .ziyu-state; do
         [ ! -L "$1/$_zap_child" ] || return 1
     done
     [ "$(_zap_value "$1/module.prop" id)" = ziyu ]
@@ -52,7 +71,13 @@ ziyu_apatch_hook_install() (
 #!/system/bin/sh
 # ziyu-owned-apatch-pre-mount-v1
 # APatch calls this before moving modules_update and scanning provider files.
-case "${APATCH:-}" in true|1) ;; *) exit 0 ;; esac
+[ -z "${MAGISK_VER_CODE:-}${SUKISU_VER_CODE:-}" ] || exit 0
+if [ -n "${KSU_VER_CODE:-}" ] && [ -z "${APATCH_VER_CODE:-}" ]; then exit 0; fi
+if [ -z "${APATCH_VER_CODE:-}" ]; then
+    case "$(printf '%s' "${APATCH:-}" | tr '[:upper:]' '[:lower:]')" in
+        ''|0|false|no|off|disabled) exit 0 ;;
+    esac
+fi
 for _ziyu_boot_module in /data/adb/modules_update/ziyu /data/adb/modules/ziyu; do
     [ -d "$_ziyu_boot_module" ] || continue
     [ -f "$_ziyu_boot_module/common/apatch_boot_prepare.sh" ] || exit 0
@@ -126,7 +151,24 @@ ziyu_apatch_boot_ready() (
 ziyu_apatch_boot_prepare() (
     _zap_prepare_module="$1"
     # 轻量启动：不再在 APatch 预扫描前执行 OTA/开机保护判定，保留原有预扫描准备。
-    _zap_identity && _zap_module_safe "$_zap_prepare_module" || return 1
+    if ! _zap_identity; then
+        case "$_zap_prepare_module" in
+            /data/adb/modules/ziyu|/data/adb/modules_update/ziyu)
+                [ -d "$_zap_prepare_module" ] && [ ! -L "$_zap_prepare_module" ] && [ ! -L "$_zap_prepare_module/logs" ] && \
+                    _zap_log "$_zap_prepare_module" 'skipped: identity-check-failed' 2>/dev/null || true
+                ;;
+        esac
+        return 1
+    fi
+    if ! _zap_module_safe "$_zap_prepare_module"; then
+        case "$_zap_prepare_module" in
+            /data/adb/modules/ziyu|/data/adb/modules_update/ziyu)
+                [ -d "$_zap_prepare_module" ] && [ ! -L "$_zap_prepare_module" ] && [ ! -L "$_zap_prepare_module/logs" ] && \
+                    _zap_log "$_zap_prepare_module" 'skipped: module-safety-check-failed' 2>/dev/null || true
+                ;;
+        esac
+        return 1
+    fi
     # APatch carries active disable/remove flags into the pending installation.
     # Respect them here too, before that manager-owned move has happened.
     for _zap_exclusion_module in /data/adb/modules/ziyu "$_zap_prepare_module"; do

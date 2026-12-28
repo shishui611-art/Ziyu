@@ -321,6 +321,29 @@ def normalize_font_metrics(
     bottoms = [item[1] for item in ui_bounds.values()]
     ui_top = max(tops, default=upem * 0.82)
     ui_bottom = min(bottoms, default=-upem * 0.18)
+    if os.environ.get("ZIYU_PRESERVE_LINE_METRICS") == "1":
+        hhea = font["hhea"]
+        os2 = font["OS/2"]
+        mono_report = _normalize_monospace(font, upem) if monospaced else {"advance": 0, "glyphs": 0}
+        return {
+            "upem": upem,
+            "ascender": int(hhea.ascent),
+            "descender": int(hhea.descent),
+            "lineGap": int(hhea.lineGap),
+            "uiTop": int(round(ui_top)),
+            "uiBottom": int(round(ui_bottom)),
+            "monospace": bool(monospaced),
+            "monoAdvance": mono_report["advance"],
+            "monoGlyphs": mono_report["glyphs"],
+            "metricsSource": "preserved",
+            "targetSlot": target_contract.get("slot", "") if target_contract else "",
+            "targetBuildKey": target_contract.get("buildKey", "") if target_contract else "",
+            "targetUpem": int(target_contract.get("upem", 0)) if target_contract else 0,
+            "targetAscent": int(target_contract.get("ascent", 0)) if target_contract else 0,
+            "targetDescent": int(target_contract.get("descent", 0)) if target_contract else 0,
+            "outlineEnclosure": False,
+        }
+
     # Android control baselines are derived from hhea/OS/2 ratios. Prefer the main stock UI slot
     # discovered on this ROM; only fall back to the historical Roboto contract when the inventory
     # is missing, stale or malformed. The hhea/typo enclosure logic below is intentionally unchanged.

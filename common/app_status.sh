@@ -21,14 +21,22 @@ TEXT_REBOOT_REQUIRED=$MODDIR/config/text_reboot_required.conf
 MIX_ENGINE=$MODDIR/common/font_mix_controller.sh
 FONT_SWITCH_TASK=$MODDIR/common/font_switch_task.sh
 
-json_escape() {
-    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\r' '  '
-}
-
 # Config files may be checked out with CRLF endings on Windows and installed
 # without newline normalization. Cache the carriage return once, then keep
 # status reads inside the shell instead of starting sed, head and tr per key.
 _APP_BRIDGE_CR="$(printf '\r')"
+
+json_escape() {
+    case "$1" in
+        *'\'*|*'"'*|*"$_APP_BRIDGE_CR"*|*'
+'*)
+            printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\r' '  '
+            ;;
+        *)
+            printf '%s' "$1"
+            ;;
+    esac
+}
 
 read_prop() {
     _rp_file="${1:-}"
@@ -201,7 +209,7 @@ status_emit() {
         "$(json_escape "$_rollback_target_font")" "$(json_escape "$_rollback_target_mode")" \
         "$(json_escape "$_task_type")" "$(json_escape "$_task_id")" "$(json_escape "$_task_font")" "$(json_escape "$_task_state")" \
         "$(json_escape "$_task_message")" "$_task_progress" "$_reboot_required" \
-        "$(json_escape "$(root_manager)")" "$(json_escape "$(mount_engine)")" "$(json_escape "$MODDIR")" \
+        "$(json_escape "${26}")" "$(json_escape "${27}")" "$(json_escape "$MODDIR")" \
         "$_temporary_root" "$(json_escape "$_soft_reboot_state")" "$_slot_total" "$_slot_cjk" "$_slot_digit" "$(json_escape "$_slot_rom")"
         return $?
     fi
@@ -621,13 +629,22 @@ EOF_ZIYU_BOOT_GUARD_STATUS
     fi
     _slot_total=0; _slot_cjk=0; _slot_digit=0; _slot_rom=''
     _slot_cache="$MODDIR/config/device-slots.list"
-    _slot_root="$MODDIR/system/fonts"
     if type ziyu_live_current >/dev/null 2>&1 && ziyu_live_current; then
-        _slot_root="$_zlc_source/system/fonts"
+        for _slot_pf in "$_zlc_source"/*/fonts/*.ttf "$_zlc_source"/*/fonts/*.otf "$_zlc_source"/*/fonts/*.ttc; do
+            [ -f "$_slot_pf" ] && _slot_total=$((_slot_total + 1))
+        done
+    else
+        if [ -d "$MODDIR/.ziyu-payload" ]; then
+            for _slot_pf in "$MODDIR/.ziyu-payload"/*/fonts/*.ttf "$MODDIR/.ziyu-payload"/*/fonts/*.otf "$MODDIR/.ziyu-payload"/*/fonts/*.ttc; do
+                [ -f "$_slot_pf" ] && _slot_total=$((_slot_total + 1))
+            done
+        fi
+        if [ "$_slot_total" -eq 0 ]; then
+            for _slot_pf in "$MODDIR/system/fonts"/*.ttf "$MODDIR/system/fonts"/*.otf "$MODDIR/system/fonts"/*.ttc; do
+                [ -f "$_slot_pf" ] && _slot_total=$((_slot_total + 1))
+            done
+        fi
     fi
-    for _slot_pf in "$_slot_root"/*.ttf "$_slot_root"/*.otf; do
-        [ -f "$_slot_pf" ] && _slot_total=$((_slot_total + 1))
-    done
     if [ -s "$_slot_cache" ]; then
         while IFS= read -r _slot_line || [ -n "$_slot_line" ]; do
             _slot_line=${_slot_line%"$_APP_BRIDGE_CR"}

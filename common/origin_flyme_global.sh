@@ -221,7 +221,7 @@ _ziyu_oem_copy_existing_slots() {
             _loce_dest="$_loce_overlay_root/$_loce_name"
             rm -f "$_loce_dest" 2>/dev/null || true
             if _font_alias "$_loce_anchor" "$_loce_dest"; then
-                _loce_size=$(wc -c < "$_loce_dest" 2>/dev/null | tr -d '[:space:]')
+                _loce_size=$(stat -c '%s' "$_loce_dest" 2>/dev/null || wc -c < "$_loce_dest" 2>/dev/null | tr -d '[:space:]')
                 case "$_loce_size" in ''|*[!0-9]*) _loce_size=0 ;; esac
                 if [ "$_loce_size" -ge 1024 ]; then
                     _loce_rel="${_loce_dest#$_loce_module/}"
@@ -258,7 +258,7 @@ _ziyu_flyme_prepare_data_apply() {
     _lfpa_root="$(_ziyu_flyme_data_root)"
     [ -d "$_lfpa_root" ] || return 2
     [ -f "$_lfpa_source" ] || return 1
-    _lfpa_size=$(wc -c < "$_lfpa_source" 2>/dev/null | tr -d '[:space:]')
+    _lfpa_size=$(stat -c '%s' "$_lfpa_source" 2>/dev/null || wc -c < "$_lfpa_source" 2>/dev/null | tr -d '[:space:]')
     case "$_lfpa_size" in ''|*[!0-9]*) _lfpa_size=0 ;; esac
     [ "$_lfpa_size" -ge 1024 ] || return 1
     ziyu_flyme_pending_clear
@@ -310,7 +310,7 @@ _ziyu_flyme_atomic_install() {
     rm -f "$_lfai_temp" 2>/dev/null || true
     cp -f "$_lfai_source" "$_lfai_temp" 2>/dev/null || return 1
     chmod "$_lfai_mode" "$_lfai_temp" 2>/dev/null || true
-    _lfai_size=$(wc -c < "$_lfai_temp" 2>/dev/null | tr -d '[:space:]')
+    _lfai_size=$(stat -c '%s' "$_lfai_temp" 2>/dev/null || wc -c < "$_lfai_temp" 2>/dev/null | tr -d '[:space:]')
     case "$_lfai_size" in ''|*[!0-9]*) _lfai_size=0 ;; esac
     [ "$_lfai_size" -ge 1024 ] || { rm -f "$_lfai_temp"; return 1; }
     mv -f "$_lfai_temp" "$_lfai_target" 2>/dev/null

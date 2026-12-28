@@ -1,5 +1,96 @@
 # 字域更新日志
 
+## v1.7.7 · 2026-12-27
+
+- **修复“模块会自动关闭”与默认字体下软重启拦截**：
+  - 修复 `common/boot_ota_guard.sh` 中 22 处以及 `common/util_functions_core.sh` / `common/legacy_v14_4/util_functions.sh` 中 Android `mksh` 未转义 `|` 的参数展开缺陷，避免 `ota_pending` 被清空导致 `ota_hold` 永久残留并反复写入 `$MODDIR/disable`。
+  - 将自动写入 `ota_hold` 禁用标记收口为显式可选（由 `config/tools/boot-rescue.conf` 控制，默认关闭），覆盖 `boot_ota_guard.sh`、`app_rom_monitor.sh` 与 `late-load.sh`；在 `post-fs-data.sh` 安全释放旧版残留且 token 完全匹配的守卫自有 `ota_hold` 禁用标记，在 `service.sh` 兼容分支补齐 `apply-verified` 与 `retire-ota-disable`。
+  - `common/nomount_rule_json.py` 安全处理空输出及 `no rules` 文本，`emulated-soft-reboot.sh` 在默认字体启动且无外部后端/规则账本时放行软重启判定。
+- **字体库对应卡片直接显示“应用失败”**：
+  - `ZiyuViewModel.kt` 按 `fontId` 维护 `failedFontApplications` 并同步模块状态；`FontLibraryContract.kt`、`FontLibraryScreenContent.kt`、`FontLibraryRoute.kt` 与 `FontDetailsDialog.kt` 在失败字体卡片名称下方直接显示红色“应用失败”及原因摘要，详情弹窗展示完整错误文本。
+- **新增“保留字体原始行距”开关与显示设置联动**：
+  - `common/app_bridge.sh` 新增 `preserve_line_metrics` 配置接口，接入 `font_switch_safe.sh`、`universal_font_cutover.sh`、`hyperos_metrics_batch.py`、`coloros_metrics_batch.py`、`originos_stage_complete.py`、`font_metrics_normalize.py` 与 `universal_font_compiler.py`，开启时保留源字体 `hhea`/`OS/2`/`head`/`MVAR` 垂直度量。
+  - `ZiyuViewModel.kt` 注册 `ContentObserver` 监听 `font_scale` 与 `font_weight_adjustment`，`HomeTypographyCard.kt` 在 `ON_RESUME` 自动同步 DPI 并引导单字体微调前往字体工具。
+- **新增离线字体加工工具箱与真机渲染测试页**：
+  - 新增 `common/font_toolbox.py`、`common/font_toolbox.sh` 与 `FontToolboxCard.kt`（另存新文件、零新增依赖），支持体检对比、冒号垂直居中、行距/字号/默认字重微调、字体瘦身、TTC/可变拆静态、标点微调与单字符着色。
+  - 新增纯 App 端 `FontRenderTestSheet.kt`（零切字耗时、零模块体积），提供 100–900 九档字重与连续滑杆、三族与时钟冒号对照、`Paint.hasGlyph` 整链覆盖率实测（含酷安基准语料）。
+- **升级应用内通用字体接管（LSPosed）与设置页重组**：
+  - `AndroidManifest.xml` 开启 `xposedsharedprefs`，新增 `AppFontRuleHook.java` 与 `AppFontRulesStore.kt` 并集成至 `UncoveredAppsPage.kt`，支持按包名全部接管/关键词接管、调用扫描与剪贴板 JSON 导入/导出。
+  - `SettingsHubScreen.kt` 将设置项重排为 5 个清晰分组（个性与提醒 / 字体与排版 / 应用兼容与排查 / 系统与安全保护 / 数据与更新），`FontToolsPage.kt` 分为 3 个区块。
+- **零应用耗时优化与 README 美化**：
+  - `mount_self_fallback.lib`、`mount_self_backend.sh`、`mount_self_atomic.sh` 与 `google_font_fallback_core.py` 优先单次 `mount -o bind,ro` 并增加一次性 `timeout` 探测与 8 秒超时；`theme_store.py` 增加摘要一致时的跨重启幂等跳过；`BootSafetyPage.kt` 新增默认关闭的“轻量开机救砖”哨兵开关。
+  - `common/module_status.sh` 在 `module.prop` 输出简洁的一行实测状态；`uninstall.sh` 增加 Magisk 早期卸载时序的 `/data/adb/service.d/ziyu-gms-restore-once.sh` 延迟 GMS 恢复脚本；全面美化 `README.md`。
+- 详细说明与待验证项见 [v1.7.7 发布说明](RELEASE_NOTES_ziyu-v1.7.7.md)。
+
+## v1.7.6 · 2026-12-21
+
+- **修复 OriginOS `/system/etc` 扫描触发 8192 项上限导致原厂字体清单缺失**：
+  - `common/font_scan_profile.py` 新增 `NON_FONT_ETC_DIRS` 剪枝列表并将 `REVISION` 升至 `2`，`xml_files()` 改为独立有界遍历（`depth=4, limit=65536`）并跳过已知大型非字体系统配置目录；`walk()` 保持原有行为供快照逻辑复用。
+- **补齐 OriginOS `/data/vfonts` 符号链接桥接支持**：
+  - `common/font_inventory.py` 的 `DATA_FONT_LINK_ROOTS` 增加 `/data/vfonts`（仍严格要求经符号链接最终落回已验证的只读系统字体分区普通文件）。
+  - `common/font_route_verify.py` 的 `stock_link_routes()` 将 `/data/vfonts/` 与 `/data/format_unclear/font/` 一并纳入桥接前缀校验。
+  - `common/stock_font_link_evidence.py` 的 `original_links()` 扩展支持 `originos`。
+- **修复 vivo Android 16 软重启清理窗口被非 `app_process` 的 `zygote_secondary` 阻断**：
+  - `common/soft_reboot_window.sh` 新增 `_zsw_zygote_secondary_is_app_process()`，在主 `zygote` / `zygote64` 已停止的前提下，仅当 `init.svc_debug_pid.zygote_secondary` 及 Init 父进程下的 `app_process*` 均未运行时放行 `zygote_secondary=running`（记录 `ignored-non-app-process` 说明）；默认等待上限从 `8`（2 秒）提升至 `20`（5 秒），并保持 `40` 上限。
+  - `emulated-soft-reboot.sh` 在软重启就绪窗口失败时记录 `zygote` / `zygote_secondary` 状态与候选进程路径，在放行兼容注记时同步写入日志。
+- **临时 Root 模式主页重启按钮直达“内核软重启”**：
+  - 开启临时 Root 模式时，`HomeScreenContent.kt` 主页待重启按钮直接显示“内核软重启”并触发软重启确认流程，`ZiyuViewModel.kt` 在无清理失败状态下直接进入软重启确认弹窗，`DeviceAcceptanceGuide.kt` 同步更新待重启说明与按钮文案。
+  - `TempRootPage.kt`、`SettingsHubScreen.kt`、`ZiyuAppShell.kt` 与 `ZiyuViewModel.setTemporaryRootModeCached()` 串联状态回调，设置页读取或切换临时 Root 后立即同步主页显示。
+- 详细说明与待验证项见 [v1.7.6 发布说明](RELEASE_NOTES_ziyu-v1.7.6.md)。
+
+## v1.7.5 · 2026-12-19
+
+- **修复 Enforcing SELinux 下 ext4 兼容镜像与 `meta-overlayfs/modules.img` loop 挂载被拒（`avc: denied` / `I/O error`）**：
+  - `common/mount_overlay_layer.sh` 新增 `_ziyu_overlay_apply_loop_label()`，在 KernelSU/SukiSU/FinaSU/Magisk 环境下对新创建的 `overlay-*.img` 预先设置 `u:object_r:ksu_file:s0` 或 `u:object_r:magisk_file:s0`，并在首次 loop 挂载失败后自动按回退标签重试，避免 `adb_data_file` 触发内核 `kernel:s0` `avc: denied { read }` 与 `EIO`。
+  - `common/mount_backend_runtime.sh` 的 `_lbr_prepare_overlay_provider_image()` 在 `meta-overlayfs/modules.img` 首次 `rw` loop 挂载失败后，检查镜像仍为安全普通文件且标签为 `system_file` / `adb_data_file` 时，将其重标为 `u:object_r:ksu_file:s0` 并重试一次，解决 `post-fs-data` 早于 `meta-overlayfs` 自重标导致的 `avc: denied { write }` 与回退自挂载问题。
+- **修复自挂载与外部提供者下的状态槽位计数归零**：
+  - `common/app_status.sh` 优先统计 `$MODDIR/.ziyu-payload/*/fonts/*.{ttf,otf,ttc}`（热挂载启用时统计 `$_zlc_source/*/fonts/`），无 `.ziyu-payload` 时保留 `$MODDIR/system/fonts/` 兜底，解决自挂载或 `meta-overlayfs` 场景 `slotTotal=0` 导致主页槽位覆盖卡片隐藏的问题。
+- **修复 KernelSU 软重启 zygote PID 校验误报与旧进程采集遗漏**：
+  - `common/soft_reboot_verify.sh` 与 `emulated-soft-reboot.sh` 在筛选 `pidof zygote64 zygote` 候选进程时校验 `/proc/<pid>/status` 中 `PPid == 1` 并选择最低 `app_process64` PID，过滤同名应用子进程导致的 `zygote-pid-above-4999` 误报以及 `init.svc.zygote` 与进程名 `zygote64` 不一致引起的 `zygote_service=` / `old_zygote_pid=` 空白。
+- **精简启动日志并修复打包重复目录**：
+  - `common/mount_self_atomic.sh` 的 `ziyu_self_stale_assets_cleanup()` 仅在确实存在旧自挂载账本或工作目录时清理并写入 `logs/self-mount.log`，空状态目录尝试 `rmdir` 后静默返回。
+  - `common/boot_ota_guard.sh` 在安全模式标记不存在时不再误记 `safe-mode marker remains`。
+  - `scripts/build.sh` 与 `scripts/build_debug_fast.sh` 在复制清单目录项时使用 `cp -a "$ROOT/$path/." "$STAGE/$path/"`，消除模块 ZIP 内的 `licenses/licenses/` 重复嵌套目录。
+- 详细说明、四份诊断日志对照与待验证项见 [v1.7.5 发布说明](RELEASE_NOTES_ziyu-v1.7.5.md)。
+
+## v1.7.4 · 2026-12-10
+
+- **修复非小米设备因 MiPush/MIUI 兼容属性误入 HyperOS 分支及畸形 `vmtx` 导致切换失败**：
+  - `common/util_functions_core.sh` 与 `common/legacy_v14_4/util_functions.sh` 新增 `_ziyu_inventory_rom_kind()` 与 `_ziyu_has_hyperos_system_evidence()`：结合当前构建指纹校验后的 `config/device_font_inventory.json` `romKind`、系统字体与目录标志（`/system/fonts/MiSans*.ttf`、`/mi_ext`、`/data/oplus/os`、`/system_ext/oplus` 等）以及真实品牌/厂商属性进行 ROM 冲突仲裁，防止 ColorOS 及其他非小米机型因 `ro.miui.ui.version.code` 伪装属性被误判为 HyperOS，同时防止反向伪装导致小米机型误判 ColorOS。
+  - `common/hyperos_metrics_batch.py` 加固 `compact_routed_source()`：针对第三方字体 `vmtx` / `vhea` 表截断导致的 FontTools `Subsetter` 异常，先尝试丢弃竖排表（`vhea`、`vmtx`、`VORG`、`VVAR`）重试精简拉丁供体；若仍异常则清理半成品并回退保留完整供体继续走水平度量写入，避免整体切换中止。
+- 详细说明与待验证项见 [v1.7.4 发布说明](RELEASE_NOTES_ziyu-v1.7.4.md)。
+
+## v1.7.3 · 2026-12-09
+
+- **修复 NoMount + dm-verity 内核 `loop` 挂载 EROFS 返回 `EIO` 导致组合字体及原厂只读视图失败**：
+  - 新增纯 Python 用户态只读 EROFS 块设备解析与按需提取模块 `common/erofs_readonly_reader.py`（字域原创 GPL-3.0-only，未打包新增第三方库或二进制）：支持超级块/压缩配置、compact/extended inode、inline xattr、目录与软链接解析，覆盖 `FLAT_PLAIN`、`FLAT_INLINE`、`CHUNK_BASED`、`COMPRESSED_FULL`、`COMPRESSED_COMPACT`（含 `compacted_4b_initial`、`compacted_2b`、`BIG_PCLUSTER`、`INLINE_PCLUSTER` 与 `FRAGMENT_PCLUSTER`）及 `LZ4`（优先 `ctypes` 调用系统 `liblz4.so`，内置纯 Python 块解压回退）、`MicroLZMA` 与 `DEFLATE`。
+  - `common/stock_readonly_view.py` 保持原有隔离只读 `loop` 挂载优先、无 NoMount 重定向时直接挂载原厂块设备其次，并在两者均不可用时（例如 `loop` 返回 `Errno 5` 且 NoMount 处于活跃状态）对 `erofs` 块设备回退使用 `ErofsBlockReader` 按需提取，并在 `close()` 中清理临时提取目录。
+  - `common/stock_font_snapshot.py`（`ensure_expansion`）、`common/stock_font_link_evidence.py`（`original_links`）与 `common/font_ui_width.py`（`UiWidthFit.reference`）改为传入按需文件名或 `metadata_only=True` 读取范围提示，避免整目录/整分区解压；组合字体快照按需追踪跨分区及 ColorOS `/data/format_unclear/font` 桥接软链接（仅读取 `readlink` 目标路径，不读取 `/data` 下字体字节）。
+  - 在 `scripts/module_payload_manifest.txt`、`common/legacy_v14_4/font_switch_safe.sh`（`safe_mapping_identity`）与 `THIRD_PARTY_NOTICES.md` 登记新运行文件，并新增 `scripts/erofs_readonly_reader_test.py` 单元测试文件。
+- 详细说明与待验证项见 [v1.7.3 发布说明](RELEASE_NOTES_ziyu-v1.7.3.md)。
+
+## v1.7.2 · 2026-12-03
+
+- **NoMount 挂载与清理批处理 + inode 去重 SHA-256**：`common/nomount_rule_json.py` 与 `common/mount_nomount_backend.sh` 新增 `verify-manifest`（复用 `FontDigestCache`）、`batch-check-targets`、`batch-verify-pairs`、`batch-cleanup-plan` 与 `batch-verify-pairs-not-exact`，并在 `ZIYU_NOMOUNT_INPUT_FORMAT=suite` 下直接解析 `nm list`，消除逐规则 `sha256sum` 与重复 `ziyu-python` 冷启动。
+- **热路径文件大小检测改用 `stat -c '%s'` 优先**：覆盖 `mount_manager_backend.sh`、`font_import.sh`、`font_import_compat.sh`、`native_import.sh`、`font_config_weights.sh`、`app_bridge.sh`、`font_check.sh`、`origin_flyme_global.sh` 等脚本，保留 `wc -c <` 兜底。
+- **通用编译器懒加载原厂 TTC**：`common/universal_font_compiler.py` 的 `_open_stock_container` 与 `_copy_compiled_face_into_stock_container` 使用 `TTCollection(..., lazy=True)` 透传未修改面。
+- **App 可变字体预览异步化与精准状态订阅**：`NativeFontPreview.kt` 将 `Typeface.Builder.build()` 移至 `Dispatchers.IO` 并加 24 项 LRU 缓存、加载期间保留上一帧；`rememberWeightAxisInfo` 改为按 `revision` 订阅并去重，避免全局广播重组。
+- **预览导出冷启动缓存与 `fontTools` 延迟导入**：`common/font_color_compat.py` 延迟导入 `fontTools` 并按 `(st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns)` 缓存无需修补字体；`common/app_bridge.sh` 接入 `--cache` 并复用已输出的 `sha256`。
+- **修复 `app_status.sh`、`RootShell.kt`、`post-fs-data.sh` 与 4 处 `legacy.RootShell` 误引**：`json_escape` 增加纯 shell 快路径并复用 `$26`/`$27` 参数；`RootShell.exec` 采用 `5ms -> 10ms -> 20ms -> 50ms` 渐进退避；`EmojiFontLibraryScreen.kt`、`FontToolsPage.kt`、`FontImportLimitCard.kt`、`TempRootPage.kt` 切回主包 `RootShell`；`post-fs-data.sh` 空目录清理改用 `rmdir`。
+- 详细说明与待验证项见 [v1.7.2 发布说明](RELEASE_NOTES_ziyu-v1.7.2.md)。
+
+## v1.7.1 · 2026-12-03
+
+- **优化 ColorOS / OriginOS / HyperOS 字体切换引擎选路**：`common/universal_font_cutover.sh` 在检测到定制系统（`romKind` 为 `coloros`、`originos` 或 `hyperos` 且未设置 `ZIYU_FORCE_UNIVERSAL=1`）时，直接选用主力生产引擎 `physical-safe-v1`（含原生 HarfBuzz 字重实例化、`native-cff-v1` TTC 合成、多进程度量对齐与原厂 XML 零修改），省略因原厂 XML 要求 `wght=1000`/斜体导致的通用引擎前置试探与首次切换提示；通用/AOSP 机型保持通用引擎优先。
+- **修复 APatch 预挂载失效导致每次开机回退自挂载**：`customize.sh` 与 `post-fs-data.sh` 为降低 NoMount 扫描耗时把 `common` 移入 `data/common` 并保留相对软链接 `common -> data/common`，此前 `common/apatch_boot_prepare.sh` 的 `_zap_module_safe` 拒绝 `common` 为软链接，导致 `/data/adb/post-fs-data.d/ziyu-apatch-pre-mount.sh` 在 APatch 扫描前静默失败。现改为验证 `common -> data/common` 相对软链接目标合法（`config`、`logs`、`.ziyu-state` 保持非软链接校验），放宽 APatch 环境变量识别并在日志中记录跳过原因，同时在 `post-fs-data.sh` 增加缺失预挂载入口自愈安装与日志重定向。
+- **修复 APatch + NoMount 时序竞态与冷启动误报**：`common/mount_backend_runtime.sh` 在 `service` 阶段探测到 `/data/adb/nomount/.booting` 时增加最多 10 秒有界等待；冷启动进入 `[RE-DETECT]` 回收旧自挂载前校验 `ZIYU_BACKEND_BOOT_ID` 与当前启动一致，消除冷启动误打旧自挂载回收日志。
+- **优化 APatch 自挂载兼容与 F2FS 重试耗时**：`common/mount_self_backend.sh` 按管理器区分 OverlayFS 设备名（APatch 使用 `APatch`、Magisk 使用 `overlay`、KernelSU 系列保留 `KSU`），在检测到内核 F2FS casefold 拒绝后立即进入 ext4 下层兼容流程而不再连续重试 3 组多余参数，并在 `_ziyu_capture_lower_dir` 优先静默尝试 `--make-private` 以适配 APatch/KernelSU BusyBox；`common/mount_self_fallback.lib` 与 `common/mount_provider_reload.sh` 补充 `/data/adb/ap/bin/busybox` 与 `/data/adb/ksu/bin/busybox` 路径回退。
+- **修复状态统计口径并补齐诊断采集**：`common/app_status.sh` 与 `common/slot_coverage.sh` 将 `*.ttc` 计入已发布字体槽位数，并在 `ziyu_slot_coverage_expand` 与 `common/legacy_v14_4/font_switch_safe.sh` 中传递 `ZIYU_SLOT_TARGET_FONT` 确保写入 `slot-coverage.conf`；`DiagnosticExportUi.kt` 与 `common/diagnostic_bundle.sh` 新增采集 `[apatch-pre-mount-hook]` 及 `/data/adb/nomount/.runtime/boot.log`。
+- **修复默认字体或自挂载启动后 KernelSU 软重启被误拦**：在设备安装有 NoMount 元模块但系统默认字体开机（`selected_backend=none`、`active_backend=none`、`meta_ready=1`、`nomount_kernel_usable=unknown`、`meta_result=not-run`）或已采用自挂载后，若切换字体并执行软重启，此前 `emulated-soft-reboot.sh` 仅凭 `meta_ready=0 && nomount_kernel_usable=0` 放行跳过分支，导致实机触发 `nomount-provider-owned-rule-cleanup-unconfirmed` 并跳过新字体激活。现调整为：当无私域 NoMount 规则账本、当前 `boot_id` 一致、`selected_backend` 与 `active_backend` 均非 `external`，且本地找到的 NoMount CLI 实时内核探针确认无内核驱动响应时，记录原因并放行软重启；当驱动在线或未找到 CLI 无法证实时仍严格失败关闭。
+- **修复自挂载分支的 NoMount 能力状态回写与待重启期开机守卫误报**：`common/mount_backend_runtime.sh` 在 `self` 分支探针失败或缺失 CLI 时同步写入 `META_READY=0` 与原因，与 `StockReadonlyView` 及软重启校验保持一致；`boot-completed.sh` 改用 `ziyu_current_payload_font` 识别当前已挂载负载，避免 `font-payload-next.conf` 处于 `prepared` 待重启激活阶段时对未激活兼容字体触发 `字体启动证据不足`（`failure=1`）误报。
+- **补齐 NoMount 规则解析兼容**：`common/nomount_rule_json.py` 的 `suite_rules` 支持行尾 `(deleted)`、`(public)` 与 `[UID: N]` 任意顺序组合并在解析异常时向 `stderr` 输出具体原因；`common/mount_nomount_backend.sh` 在 `ziyu_nomount_provider_reload_cleanup` 各退出点写入 `logs/mount-backend.log`。
+- 详细说明与当前未完成项见 [v1.7.1 发布说明](RELEASE_NOTES_ziyu-v1.7.1.md)。
+
 ## v1.7.0 · 2026-11-29
 
 - 正式发布 **字域 v1.7.0**，整合 `v1.6.1`–`v1.6.7` 全部更新：在线开源字体库（多列画廊、中国古诗词单行透明样张、主题融合与国内 GitHub 加速选路）、字体库三栏与 Emoji 字体库独立中栏、本地字体一体化详情面板重塑、组合字体多字重生成（100–900 与英数独立字重偏移）、矢量彩色文字字体全链路与部首映射自动无损补齐、组合字体防丢符号与字形保护引擎（空轮廓双向拦截、缺失符号补写、共享别名与 TrueType 复合字形保护、空占坑 `cmap` 清理与 TTC 选面优化），以及 NoMount 未就绪软重启、KernelSU `late-load` 并发重复 bind、4K/6.12 内核 EROFS `EIO` 与彩色字体硬链接 `st_ctime_ns` 误报修复。

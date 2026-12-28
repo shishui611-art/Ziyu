@@ -654,6 +654,7 @@ internal fun ZiyuAppShell(
                             requestedSection = requestedSettingsSection,
                             onSectionOpened = { requestedSettingsSection = null },
                             otaRecoveryRequired = viewModel.snapshot.otaRecoveryRequired,
+                            onTemporaryRootChanged = viewModel::setTemporaryRootModeCached,
                             onOpenFontLibrary = { navigate(AppPage.Library) },
                             fontLibraryTools = {
                                 FontLibraryTools(

@@ -483,9 +483,53 @@ _zbg_worker_identity() {
         printf '%s\n' "$_zbg_cmdline" | grep -Fxq "$_zbg_task"
 }
 
+_zbg_auto_disable_enabled() {
+    local _zbg_rescue_conf
+    _zbg_rescue_conf="$1/config/tools/boot-rescue.conf"
+    [ -f "$_zbg_rescue_conf" ] && [ ! -L "$_zbg_rescue_conf" ] || return 1
+    while IFS='=' read -r _zbg_rk _zbg_rv || [ -n "$_zbg_rk" ]; do
+        case "$_zbg_rv" in *"$_ZBG_CR") _zbg_rv=${_zbg_rv%%"$_ZBG_CR"*} ;; esac
+        if [ "$_zbg_rk" = enabled ] && [ "$_zbg_rv" = 1 ]; then
+            return 0
+        fi
+    done < "$_zbg_rescue_conf"
+    return 1
+}
+
+_zbg_retire_stale_ota_disable() {
+    local _zbg_mod _zbg_receipt _zbg_rom _zbg_fp
+    _zbg_mod="$1"
+    _zbg_receipt="$_zbg_mod/config/stock-rom-scan.conf"
+    _zbg_rom=$(_zbg_rom_identity)
+    if ! _zbg_auto_disable_enabled "$_zbg_mod"; then
+        _zbg_release_disable "$_zbg_mod" ota_hold || return 1
+    elif [ -n "$_zbg_rom" ] && \
+         [ "$(_zbg_value "$_zbg_receipt" schema)" = ziyu-stock-rom-v1 ] && \
+         [ "$(_zbg_value "$_zbg_receipt" rom_identity)" = "$_zbg_rom" ] && \
+         [ ! -e "$_zbg_mod/config/stock_inventory_scan_pending" ]; then
+        _zbg_release_disable "$_zbg_mod" ota_hold || return 1
+    fi
+    if [ -n "$_zbg_rom" ] && \
+       [ "$(_zbg_value "$_zbg_receipt" schema)" = ziyu-stock-rom-v1 ] && \
+       [ "$(_zbg_value "$_zbg_receipt" rom_identity)" = "$_zbg_rom" ] && \
+       [ ! -e "$_zbg_mod/config/stock_inventory_scan_pending" ]; then
+        _zbg_fp=$(_zbg_fingerprint)
+        _zbg_load_state "$_zbg_mod"
+        if [ "$ZBG_ROM_IDENTITY" != "$_zbg_rom" ]; then
+            ZBG_ROM_IDENTITY=$_zbg_rom
+            [ -z "$_zbg_fp" ] || ZBG_FINGERPRINT=$_zbg_fp
+            ZBG_REASON=none
+            _zbg_write_state_all "$_zbg_mod" || return 1
+        fi
+        _zbg_remove_ota_markers "$_zbg_mod" || return 1
+    fi
+    return 0
+}
+
 _zbg_create_disable_one() {
     local _zbg_boot _zbg_existing_kind _zbg_existing_token _zbg_kind _zbg_owner _zbg_target _zbg_token
     _zbg_target="$1"; _zbg_kind="$2"; _zbg_boot="$3"
+    [ "$_zbg_kind" != ota_hold ] || _zbg_auto_disable_enabled "$_zbg_target" || return 0
     [ -d "$_zbg_target" ] && [ ! -L "$_zbg_target" ] || return 0
     [ ! -L "$_zbg_target/disable" ] || return 1
     _zbg_owner=$(_zbg_owner_path "$_zbg_target")
@@ -701,7 +745,9 @@ _zbg_detect_ota() {
     _zbg_write_ota_marker "$_zbg_mod" "$_zbg_baseline" "$_zbg_current" 0 "$_zbg_boot" || return 1
     _zbg_invalidate_cache "$_zbg_mod" || return 1
     if _zbg_effective_custom_font "$_zbg_mod"; then
-        _zbg_create_disable "$_zbg_mod" ota_hold "$_zbg_boot" || return 1
+        if _zbg_auto_disable_enabled "$_zbg_mod"; then
+            _zbg_create_disable "$_zbg_mod" ota_hold "$_zbg_boot" || return 1
+        fi
         _zbg_log "$_zbg_mod" "build identity changed old=$ZBG_ROM_IDENTITY new=$_zbg_rom; prior payload retained"
     else
         _zbg_log "$_zbg_mod" 'build identity changed with a default restore queued; allowing safe activation'
@@ -769,7 +815,7 @@ _zbg_finalize_default_after_scan() {
 _zbg_apply_verified() {
     local _zbg_block_file _zbg_boot _zbg_current _zbg_device_verify _zbg_expected_digest _zbg_expected_id _zbg_font _zbg_generation _zbg_marker _zbg_mod _zbg_ota _zbg_state _zbg_universal_verify _zbg_verified
     _zbg_mod="$1"; _zbg_ota=$(_zbg_ota_pending "$1")
-    [ "${_zbg_ota%%|*}" = 1 ] || return 0
+    [ "${_zbg_ota%%\|*}" = 1 ] || return 0
     _zbg_marker=$(_zbg_ota_path "$_zbg_mod")
     _zbg_state=$(_zbg_value "$_zbg_marker" state)
     if [ "$_zbg_state" = default-ready ]; then
@@ -911,7 +957,7 @@ _zbg_mark_apply_failed() {
     local _zbg_boot _zbg_candidate _zbg_current_font _zbg_file _zbg_marker _zbg_mod _zbg_ota _zbg_reason _zbg_tmp
     _zbg_mod="$1"; _zbg_reason="$2"
     _zbg_ota=$(_zbg_ota_pending "$_zbg_mod")
-    [ "${_zbg_ota%%|*}" = 1 ] || return 0
+    [ "${_zbg_ota%%\|*}" = 1 ] || return 0
     _zbg_marker=$(_zbg_ota_path "$_zbg_mod")
     [ "$(_zbg_value "$_zbg_marker" state)" = apply-ready ] || return 0
     _zbg_current_font=$(_zbg_effective_font "$_zbg_mod")
@@ -932,7 +978,9 @@ _zbg_mark_apply_failed() {
         chmod 0600 "$_zbg_tmp" 2>/dev/null || true
         mv -f "$_zbg_tmp" "$_zbg_file" 2>/dev/null || return 1
     done
-    _zbg_create_disable "$_zbg_mod" ota_hold "$_zbg_boot" || return 1
+    if _zbg_auto_disable_enabled "$_zbg_mod"; then
+        _zbg_create_disable "$_zbg_mod" ota_hold "$_zbg_boot" || return 1
+    fi
     _zbg_write_current_boot_block "$_zbg_mod" ota-fingerprint-change "$_zbg_boot" || return 1
     _zbg_log "$_zbg_mod" "approved OTA generation failed verification; hold restored font=$_zbg_current_font reason=$_zbg_reason"
 }
@@ -973,7 +1021,7 @@ _zbg_schedule_watcher() {
                 # existing lock instead of leaving an OTA hold stuck forever.
                 if _zbg_boot_completed; then
                     _zbg_ota=$(_zbg_ota_pending "$_zbg_mod")
-                    if [ "${_zbg_ota%%|*}" = 1 ] &&
+                    if [ "${_zbg_ota%%\|*}" = 1 ] &&
                        ! _zbg_stock_scan_trusted "$_zbg_mod"; then
                         _zbg_queue_rescan "$_zbg_mod" >/dev/null
                         return $?
@@ -1074,7 +1122,7 @@ _zbg_run_rescan_direct() (
         fi
         _zbg_pending_value=$(_zbg_ota_pending "$_zbg_mod")
         printf 'status=ok\nscan_state=complete\nreason=stock-rescan-complete\nota_pending=%s\nscan_complete=1\n' \
-            "${_zbg_pending_value%%|*}"
+            "${_zbg_pending_value%%\|*}"
         return 0
     fi
     _zbg_message=$(printf '%s\n' "$_zbg_out" | sed -n 's/.*"message"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | tail -n1 | cut -c1-900)
@@ -1251,7 +1299,7 @@ _zbg_queue_rescan_locked() {
     local _zbg_boot _zbg_lock _zbg_lock_root _zbg_mod _zbg_ota _zbg_scan_timeout _zbg_script _zbg_start_rc _zbg_started _zbg_state _zbg_task _zbg_watch_mod _zbg_rom _zbg_attempt
     _zbg_mod="$1"
     _zbg_ota=$(_zbg_ota_pending "$_zbg_mod")
-    if [ "${_zbg_ota%%|*}" = 1 ] && \
+    if [ "${_zbg_ota%%\|*}" = 1 ] && \
        _zbg_stock_scan_trusted "$_zbg_mod" && \
        [ "$(_zbg_value "$(_zbg_ota_path "$_zbg_mod")" state)" = default-ready ]; then
         _zbg_finalize_default_after_scan "$_zbg_mod" || {
@@ -1260,9 +1308,9 @@ _zbg_queue_rescan_locked() {
         _zbg_ota=$(_zbg_ota_pending "$_zbg_mod")
     fi
     if [ "${2:-auto}" != manual ] && \
-       { [ "${_zbg_ota%%|*}" != 1 ] || _zbg_scan_output_trusted "$_zbg_mod"; }; then
+       { [ "${_zbg_ota%%\|*}" != 1 ] || _zbg_scan_output_trusted "$_zbg_mod"; }; then
         printf 'status=ok\nscan_state=complete\nota_pending=%s\nscan_complete=%s\n' \
-            "${_zbg_ota%%|*}" \
+            "${_zbg_ota%%\|*}" \
             "$(printf '%s\n' "$_zbg_ota" | cut -d '|' -f2)"
         return 0
     fi
@@ -1358,7 +1406,7 @@ _zbg_watcher() {
     if _zbg_boot_completed; then
         sh "$_zbg_mod/common/boot_ota_guard.sh" complete "$_zbg_mod" >> "$_zbg_mod/logs/boot-ota-guard.log" 2>&1 || return 1
         _zbg_ota=$(_zbg_ota_pending "$_zbg_mod")
-        if [ "${_zbg_ota%%|*}" = 1 ] && \
+        if [ "${_zbg_ota%%\|*}" = 1 ] && \
            ! _zbg_stock_scan_trusted "$_zbg_mod"; then
             _zbg_queue_rescan "$_zbg_mod" >/dev/null || _zbg_rc=$?
         fi
@@ -1451,10 +1499,10 @@ _zbg_status() {
     }
     _zbg_load_state "$_zbg_mod"
     _zbg_safe=$(_zbg_safe_mode "$_zbg_mod")
-    _zbg_safe_value=${_zbg_safe%%|*}
+    _zbg_safe_value=${_zbg_safe%%\|*}
     _zbg_safe_reason=$(printf '%s\n' "$_zbg_safe" | cut -d '|' -f2)
     _zbg_ota=$(_zbg_ota_pending "$_zbg_mod")
-    _zbg_ota_value=${_zbg_ota%%|*}
+    _zbg_ota_value=${_zbg_ota%%\|*}
     _zbg_scan_value=$(printf '%s\n' "$_zbg_ota" | cut -d '|' -f2)
     _zbg_reason=none
     if [ "$_zbg_safe_value" = 1 ]; then _zbg_reason=boot-safety-safe-mode
@@ -1496,7 +1544,7 @@ _zbg_recover() {
     local _zbg_candidate _zbg_marker _zbg_mod _zbg_ota _zbg_ota_value _zbg_rc _zbg_safe _zbg_safe_value
     _zbg_mod="$1"; _zbg_rc=0
     _zbg_safe=$(_zbg_safe_mode "$_zbg_mod")
-    _zbg_safe_value=${_zbg_safe%%|*}
+    _zbg_safe_value=${_zbg_safe%%\|*}
     if [ "$_zbg_safe_value" = 1 ]; then
         _zbg_release_disable "$_zbg_mod" safe_mode || _zbg_rc=1
         if [ "$_zbg_rc" -eq 0 ]; then
@@ -1514,8 +1562,8 @@ _zbg_recover() {
     ZBG_COUNT=0; ZBG_PENDING_BOOT=''; ZBG_REASON=none
     _zbg_write_state_all "$_zbg_mod" || _zbg_rc=1
     _zbg_ota=$(_zbg_ota_pending "$_zbg_mod")
-    _zbg_ota_value=${_zbg_ota%%|*}
-    if [ "$_zbg_ota_value" = 1 ]; then
+    _zbg_ota_value=${_zbg_ota%%\|*}
+    if [ "$_zbg_ota_value" = 1 ] && _zbg_auto_disable_enabled "$_zbg_mod"; then
         _zbg_create_disable "$_zbg_mod" ota_hold "$(_zbg_boot_id)" || _zbg_rc=1
     fi
     if [ "$_zbg_rc" -ne 0 ]; then
@@ -1535,7 +1583,7 @@ _zbg_observe() {
     _zbg_boot=$(_zbg_boot_id)
     [ -n "$_zbg_boot" ] || return 1
     _zbg_safe=$(_zbg_safe_mode "$_zbg_mod")
-    _zbg_safe_value=${_zbg_safe%%|*}
+    _zbg_safe_value=${_zbg_safe%%\|*}
     if _zbg_boot_completed; then
         ZBG_COUNT=0; ZBG_PENDING_BOOT=''; ZBG_LAST_COMPLETED=$_zbg_boot; ZBG_REASON=none
         _zbg_write_state_all "$_zbg_mod" || return 1
@@ -1551,7 +1599,7 @@ _zbg_observe() {
     fi
     [ "$_zbg_safe_value" != 1 ] || return 10
     _zbg_ota=$(_zbg_ota_pending "$_zbg_mod")
-    if [ "${_zbg_ota%%|*}" = 1 ]; then
+    if [ "${_zbg_ota%%\|*}" = 1 ]; then
         if ! _zbg_stock_scan_trusted "$_zbg_mod" || \
            ! _zbg_apply_ready_matches "$_zbg_mod" "$(_zbg_effective_font "$_zbg_mod")"; then
             ZBG_COUNT=0; ZBG_PENDING_BOOT=$_zbg_boot; ZBG_REASON=ota-hold
@@ -1601,7 +1649,9 @@ _zbg_hook() {
             if [ "$_zbg_hook_rc" = 10 ]; then
                 _zbg_create_disable "$_zbg_mod" safe_mode "$(_zbg_boot_id)" || return 1
             else
-                _zbg_create_disable "$_zbg_mod" ota_hold "$(_zbg_boot_id)" || return 1
+                if _zbg_auto_disable_enabled "$_zbg_mod"; then
+                    _zbg_create_disable "$_zbg_mod" ota_hold "$(_zbg_boot_id)" || return 1
+                fi
             fi
             _zbg_write_current_boot_block "$_zbg_mod" "$_zbg_block_reason" "$(_zbg_boot_id)" || return 1
             _zbg_schedule_watcher "$_zbg_mod" || true
@@ -1612,18 +1662,20 @@ _zbg_hook() {
         *) return 1 ;;
     esac
     _zbg_safe=$(_zbg_safe_mode "$_zbg_mod")
-    if [ "${_zbg_safe%%|*}" = 1 ] && _zbg_effective_custom_font "$_zbg_mod"; then
+    if [ "${_zbg_safe%%\|*}" = 1 ] && _zbg_effective_custom_font "$_zbg_mod"; then
         _zbg_create_disable "$_zbg_mod" safe_mode "$(_zbg_boot_id)" || return 1
         _zbg_write_current_boot_block "$_zbg_mod" boot-safety-safe-mode "$(_zbg_boot_id)" || return 1
         _zbg_schedule_watcher "$_zbg_mod" || true
         return 10
     fi
     _zbg_ota=$(_zbg_ota_pending "$_zbg_mod")
-    if [ "${_zbg_ota%%|*}" = 1 ]; then
+    if [ "${_zbg_ota%%\|*}" = 1 ]; then
         _zbg_schedule_watcher "$_zbg_mod" || true
         if _zbg_effective_custom_font "$_zbg_mod" && \
            { ! _zbg_stock_scan_trusted "$_zbg_mod" || ! _zbg_apply_ready_matches "$_zbg_mod" "$(_zbg_effective_font "$_zbg_mod")"; }; then
-            _zbg_create_disable "$_zbg_mod" ota_hold "$(_zbg_boot_id)" || return 1
+            if _zbg_auto_disable_enabled "$_zbg_mod"; then
+                _zbg_create_disable "$_zbg_mod" ota_hold "$(_zbg_boot_id)" || return 1
+            fi
             _zbg_write_current_boot_block "$_zbg_mod" ota-fingerprint-change "$(_zbg_boot_id)" || return 1
             if _zbg_boot_completed; then _zbg_queue_rescan "$_zbg_mod" >/dev/null || true; fi
             return 12
@@ -1637,12 +1689,12 @@ _zbg_allow_apply() {
     _zbg_mod="$1"; _zbg_font="$2"
     [ "$_zbg_font" != default ] || return 0
     _zbg_safe=$(_zbg_safe_mode "$_zbg_mod")
-    [ "${_zbg_safe%%|*}" != 1 ] || {
+    [ "${_zbg_safe%%\|*}" != 1 ] || {
         printf '%s\n' 'BootSafety safe mode is active; only restoring the system default font is allowed.' >&2
         return 20
     }
     _zbg_ota=$(_zbg_ota_pending "$_zbg_mod")
-    if [ "${_zbg_ota%%|*}" = 1 ]; then
+    if [ "${_zbg_ota%%\|*}" = 1 ]; then
         _zbg_stock_scan_trusted "$_zbg_mod" || {
             printf '%s\n' 'OTA hold is waiting for a verified stock-font rescan; reapplying user fonts is paused.' >&2
             return 21
@@ -1656,13 +1708,13 @@ _zbg_record_apply() {
     _zbg_mod="$1"; _zbg_font="$2"
     _zbg_ota=$(_zbg_ota_pending "$_zbg_mod")
     _zbg_safe=$(_zbg_safe_mode "$_zbg_mod")
-    if [ "$_zbg_font" != default ] && [ "${_zbg_safe%%|*}" = 1 ]; then
+    if [ "$_zbg_font" != default ] && [ "${_zbg_safe%%\|*}" = 1 ]; then
         return 20
     fi
     if [ "$_zbg_font" = default ]; then
         _zbg_identity=$(_zbg_apply_generation_identity "$_zbg_mod" default 1) || return 1
         _zbg_release_disable "$_zbg_mod" safe_mode || return 1
-        if [ "${_zbg_ota%%|*}" = 1 ]; then
+        if [ "${_zbg_ota%%\|*}" = 1 ]; then
             _zbg_old=$(_zbg_value "$(_zbg_ota_path "$_zbg_mod")" previous_fingerprint)
             _zbg_current=$(_zbg_value "$(_zbg_ota_path "$_zbg_mod")" fingerprint)
             _zbg_boot=$(_zbg_value "$(_zbg_ota_path "$_zbg_mod")" detected_boot_id)
@@ -1672,10 +1724,14 @@ _zbg_record_apply() {
                 default-ready default "$_zbg_identity" || return 1
             _zbg_release_disable "$_zbg_mod" ota_hold || return 1
         fi
-        _zbg_log "$_zbg_mod" "verified default generation accepted; safe-mode marker remains"
+        if [ "${_zbg_safe%%\|*}" = 1 ]; then
+            _zbg_log "$_zbg_mod" "verified default generation accepted; safe-mode marker remains"
+        else
+            _zbg_log "$_zbg_mod" "verified default generation accepted"
+        fi
         return 0
     fi
-    [ "${_zbg_ota%%|*}" = 1 ] || return 0
+    [ "${_zbg_ota%%\|*}" = 1 ] || return 0
     _zbg_stock_scan_trusted "$_zbg_mod" || return 1
     _zbg_identity=$(_zbg_apply_generation_identity "$_zbg_mod" "$_zbg_font" 1) || return 1
     _zbg_marker=$(_zbg_ota_path "$_zbg_mod")
@@ -1750,6 +1806,7 @@ _zbg_cli() {
             ;;
         rom-identity) _zbg_rom_identity ;;
         schedule-watcher) _zbg_schedule_watcher "$_zbg_mod" ;;
+        retire-ota-disable) _zbg_retire_stale_ota_disable "$_zbg_mod" ;;
         uninstall-cleanup)
             _zbg_lock_root=${ZIYU_BOOT_OTA_TEST_LOCK_ROOT:-/data/adb/ziyu/locks}
             _zbg_cleanup_task_lock "$_zbg_lock_root/.ziyu-boot-ota-scan.lock" "$_zbg_mod" watcher || return 1

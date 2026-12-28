@@ -235,7 +235,7 @@ def stock_link_routes(
         return summary, reasons
 
     font_roots = tuple(f"/{part}/fonts/" for part in partitions)
-    bridge_root = "/data/format_unclear/font/"
+    bridge_roots = ("/data/format_unclear/font/", "/data/vfonts/")
     # All caches are local to this verification pass. A theme link may change
     # between switches, so no external link text is persisted as stock data.
     bridge_cache: dict[str, str] = {}
@@ -278,7 +278,7 @@ def stock_link_routes(
         if not target.startswith("/"):
             target = posixpath.join(posixpath.dirname(logical), target)
         target = posixpath.normpath(target)
-        if not target.startswith((*font_roots, bridge_root)):
+        if not target.startswith((*font_roots, *bridge_roots)):
             raise RouteError("stock-bridge-target-outside-font-roots")
         bridge_cache[logical] = target
         summary["bridgeLinksRead"] += 1
@@ -312,7 +312,7 @@ def stock_link_routes(
                 if not isinstance(target, str) or not target.startswith("/") or any(c in target for c in ("\x00", "\n", "\r")):
                     reason = "stock-link-invalid-target"
                     break
-            elif current.startswith(bridge_root):
+            elif current.startswith(bridge_roots):
                 try:
                     target = bridge_target(current)
                 except (OSError, RouteError) as error:

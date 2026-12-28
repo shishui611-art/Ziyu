@@ -88,7 +88,7 @@ internal fun deviceAcceptanceAutoChecks(
     DeviceAcceptanceCheck(
         id = "reboot",
         title = "完整重启已完成",
-        detail = if (state.rebootRequired) "当前字体仍等待完整重启" else "没有待重启的字体变更",
+        detail = if (state.rebootRequired) { if (state.temporaryRootMode) "当前字体仍等待内核软重启" else "当前字体仍等待完整重启" } else "没有待重启的字体变更",
         passed = !state.rebootRequired,
         automatic = true,
         blocking = false,
@@ -113,7 +113,7 @@ internal fun deviceAcceptanceAutoChecks(
             trust.alignment == "failed" || trust.error.isNotBlank() ->
                 "加载验证失败，请打开问题页查看具体失败分区"
             state.taskRunning -> "字体任务完成后会自动刷新加载状态"
-            state.rebootRequired -> "当前字体等待完整重启后验证"
+            state.rebootRequired -> if (state.temporaryRootMode) "当前字体等待内核软重启后验证" else "当前字体等待完整重启后验证"
             else -> "加载证据正在后台刷新，不需要反复重启"
         },
         passed = trust.alignment == "verified" && trust.mode in setOf("aligned", "mount-verified"),
@@ -299,7 +299,7 @@ internal fun DeviceAcceptanceGuideDialog(
                 }
                 if (state.rebootRequired) {
                     TextButton(onClick = onReboot, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                        Text("立即完整重启", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Black)
+                        Text(if (state.temporaryRootMode) "内核软重启" else "立即完整重启", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Black)
                     }
                 } else {
                     TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {

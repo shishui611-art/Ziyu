@@ -65,7 +65,9 @@ _zpr_cleanup() {
         IFS='|' read -r _zpr_depth _zpr_id _zpr_target < "$_zpr_plan_file"
         printf '[PROVIDER-RELOAD] removing Mountify layer id=%s target=%s\n' "$_zpr_id" "$_zpr_target" \
             >> "$_zpr_module/logs/mount-backend.log"
-        if [ -x /data/adb/ksu/bin/busybox ]; then
+        if [ -x /data/adb/ap/bin/busybox ]; then
+            /data/adb/ap/bin/busybox umount -l "$_zpr_target"
+        elif [ -x /data/adb/ksu/bin/busybox ]; then
             /data/adb/ksu/bin/busybox umount -l "$_zpr_target"
         else
             umount -l "$_zpr_target"

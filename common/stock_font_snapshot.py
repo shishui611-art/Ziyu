@@ -229,6 +229,62 @@ def capture(module: Path, *, requested_paths=None, views=None) -> dict:
             'bytes': used, 'missing': len(requested - files.keys())}
 
 
+def _pick_view(view, logical: Path, **kwargs):
+    try:
+        return view.pick(logical, **kwargs)
+    except TypeError:
+        return view.pick(logical)
+
+
+def _follow_materialized_links(roots: list[inventory.FontRoot], seeds: set[str]) -> dict[Path, set[str]]:
+    """Find cross-root or /data-bridged symlink targets missing from materialized views."""
+    by_logical = {root.logical: root.actual for root in roots}
+    extra: dict[Path, set[str]] = {}
+    seen: set[str] = set()
+    queue = list(sorted(seeds))
+    while queue:
+        logical_str = queue.pop(0)
+        if logical_str in seen:
+            continue
+        seen.add(logical_str)
+        cur = Path(logical_str)
+        for _ in range(16):
+            actual_root = by_logical.get(cur.parent)
+            if actual_root is None:
+                if cur.parent in inventory.DATA_FONT_LINK_ROOTS:
+                    try:
+                        if not cur.is_symlink():
+                            break
+                        link = os.readlink(cur)
+                    except OSError:
+                        break
+                    target = Path(link)
+                    cur = Path(os.path.abspath(os.path.normpath(
+                        str(target if target.is_absolute() else cur.parent / target)
+                    )))
+                    continue
+                break
+            candidate = actual_root / cur.name
+            try:
+                is_link = candidate.is_symlink()
+            except OSError:
+                break
+            if is_link:
+                try:
+                    link = os.readlink(candidate)
+                except OSError:
+                    break
+                target = Path(link)
+                cur = Path(os.path.abspath(os.path.normpath(
+                    str(target if target.is_absolute() else cur.parent / target)
+                )))
+                continue
+            if not candidate.exists():
+                extra.setdefault(cur.parent, set()).add(cur.name)
+            break
+    return extra
+
+
 def ensure_expansion(module: Path, logicals, *, allow_partial=False) -> dict:
     """Save only missing expansion originals during a locked font preparation.
 
@@ -257,11 +313,16 @@ def ensure_expansion(module: Path, logicals, *, allow_partial=False) -> dict:
         # Include other existing font partitions to resolve stock cross-partition
         # links inside the same independent ROM view, never back through live paths.
         requested_roots = {Path(name).parent for name in requested}
+        per_root_wanted: dict[Path, set[str]] = {}
+        for name in missing:
+            p = Path(name)
+            per_root_wanted.setdefault(p.parent, set()).add(p.name)
+        partitions_by_logical = dict((logical, partition) for partition, logical in inventory.LOGICAL_FONT_ROOTS)
         for partition, logical in inventory.LOGICAL_FONT_ROOTS:
             if logical not in requested_roots and not logical.exists():
                 continue
             try:
-                actual = view.pick(logical)
+                actual = _pick_view(view, logical, wanted_names=per_root_wanted.get(logical, set()))
             except (OSError, subprocess.SubprocessError) as error:
                 if not allow_partial:
                     raise
@@ -269,6 +330,30 @@ def ensure_expansion(module: Path, logicals, *, allow_partial=False) -> dict:
                 continue
             if actual is not None:
                 roots.append(inventory.FontRoot(partition, logical, actual))
+        pending_seeds = set(missing)
+        for _ in range(4):
+            extra = _follow_materialized_links(roots, pending_seeds)
+            if not extra:
+                break
+            next_seeds: set[str] = set()
+            for target_root, names in sorted(extra.items()):
+                partition = partitions_by_logical.get(target_root)
+                if partition is None:
+                    continue
+                try:
+                    actual = _pick_view(view, target_root, wanted_names=names)
+                except (OSError, subprocess.SubprocessError) as error:
+                    if not allow_partial:
+                        raise
+                    preparation_warnings.append(f'{partition}: {error}')
+                    continue
+                if actual is not None and all(r.logical != target_root for r in roots):
+                    roots.append(inventory.FontRoot(partition, target_root, actual))
+                for n in names:
+                    next_seeds.add(str(target_root / n))
+            if not next_seeds:
+                break
+            pending_seeds = next_seeds
         result = capture(module, requested_paths=requested, views=[roots])
     except (OSError, subprocess.SubprocessError) as error:
         if not allow_partial:

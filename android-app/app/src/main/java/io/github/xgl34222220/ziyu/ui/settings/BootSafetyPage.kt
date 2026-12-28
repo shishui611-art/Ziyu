@@ -1,5 +1,7 @@
 package io.github.xgl34222220.ziyu.ui.settings
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -9,12 +11,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import io.github.xgl34222220.ziyu.RootShell
 import io.github.xgl34222220.ziyu.ui.design.ZiyuAlertDialog as AlertDialog
 import io.github.xgl34222220.ziyu.ui.design.ZiyuButton as Button
 import io.github.xgl34222220.ziyu.ui.design.ZiyuOutlinedButton as OutlinedButton
+import io.github.xgl34222220.ziyu.ui.design.ZiyuSwitch as Switch
 import io.github.xgl34222220.ziyu.ui.design.ZiyuText as Text
 import io.github.xgl34222220.ziyu.ui.design.ZiyuTextButton as TextButton
 import io.github.xgl34222220.ziyu.ui.theme.LocalZiyuPaletteTokens
@@ -113,6 +118,7 @@ internal fun BootSafetyPage(fontBusy: Boolean, onOpenFontLibrary: () -> Unit, ot
     val scanComplete = state["scan_state"] == "complete" && state["scan_complete"] == "1" &&
         state["stock_scan_pending"] != "1"
     pageList {
+        item { LightBootRescueCard() }
         item {
             SettingCard("开机保护") {
                 Text(
@@ -159,4 +165,92 @@ internal fun BootSafetyPage(fontBusy: Boolean, onOpenFontLibrary: () -> Unit, ot
         confirmButton = { TextButton(onClick = { confirmRecovery = false; perform("recover") }) { Text("解除保护") } },
         dismissButton = { TextButton(onClick = { confirmRecovery = false }) { Text("取消") } },
     )
+}
+
+@Composable
+private fun LightBootRescueCard() {
+    val scope = rememberCoroutineScope()
+    val palette = LocalZiyuPaletteTokens.current
+    var enabled by remember { mutableStateOf(false) }
+    var rescued by remember { mutableStateOf(false) }
+    var rescueFont by remember { mutableStateOf("") }
+    var rescueAction by remember { mutableStateOf("") }
+    var loaded by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var tip by remember { mutableStateOf("") }
+
+    fun parse(out: String) {
+        val map = out.lineSequence().mapNotNull { raw ->
+            val line = raw.trimEnd('\r')
+            val idx = line.indexOf('=')
+            if (idx > 0) line.substring(0, idx) to line.substring(idx + 1) else null
+        }.toMap()
+        enabled = map["enabled"] == "1"
+        rescued = map["rescued"] == "1"
+        rescueFont = map["rescueFont"].orEmpty()
+        rescueAction = map["rescueAction"].orEmpty()
+    }
+
+    fun toggle(next: Boolean) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            val res = RootShell.exec(
+                "sh ${RootShell.quote(BOOT_SAFETY_BRIDGE)} boot_rescue set ${if (next) "on" else "off"}",
+                timeoutMs = 8_000L,
+            )
+            if (res.code == 0) {
+                parse(res.stdout)
+                tip = if (next) "已开启，下次换新字体重启时生效。" else "已关闭，开机零额外开销。"
+            } else {
+                tip = "保存失败，请重试。"
+            }
+            busy = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val res = RootShell.exec("sh ${RootShell.quote(BOOT_SAFETY_BRIDGE)} boot_rescue get", timeoutMs = 8_000L)
+        if (res.code == 0) parse(res.stdout)
+        loaded = true
+    }
+
+    SettingCard("轻量开机救砖") {
+        androidx.compose.foundation.layout.Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
+                Text("防卡死自动回退", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                Text(
+                    "仅开启后监控新字体首次开机；第 1 次失败回退默认，连续 2 次停用模块。默认关闭以保持低开机 PID。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary,
+                )
+            }
+            Switch(checked = enabled, onCheckedChange = ::toggle, enabled = loaded && !busy)
+        }
+        if (rescued) {
+            Text(
+                "上次触发救援：${if (rescueAction == "disabled") "已暂停模块" else "已回退默认字体"}${if (rescueFont.isNotBlank()) "（$rescueFont）" else ""}",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            OutlinedButton(
+                onClick = {
+                    if (busy) return@OutlinedButton
+                    busy = true
+                    scope.launch {
+                        val res = RootShell.exec("sh ${RootShell.quote(BOOT_SAFETY_BRIDGE)} boot_rescue clear_notice", 8_000L)
+                        if (res.code == 0) parse(res.stdout)
+                        busy = false
+                    }
+                },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("知道了") }
+        }
+        if (tip.isNotBlank()) Text(tip, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+    }
 }

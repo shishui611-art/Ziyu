@@ -39,6 +39,7 @@ _lnm_setup_cli() {
     [ "${_lnm_style_cli:-}" != "$1" ] || return 0
     # Select grammar with read-only calls, never retry a failed mutation using
     # a different grammar. Suite nm and classic NoMount are different APIs.
+    _lnm_style=classic
     _lnm_style_json=$("$1" rule list --json 2>/dev/null)
     if [ "$?" = 0 ]; then
         _lnm_style_valid=$(printf '%s\n' "$_lnm_style_json" | _lnm_json_parse "$_lnm_module" root /)
@@ -51,10 +52,18 @@ _lnm_setup_cli() {
     _lnm_style_cli="$1"
 }
 
+_lnm_list_raw() {
+    if [ "$_lnm_style" = suite ]; then
+        "$1" list 2>>"$_lnm_module/logs/mount-backend.log"
+    else
+        "$1" rule list --json 2>>"$_lnm_module/logs/mount-backend.log"
+    fi
+}
+
 _lnm_list_json() {
     if [ "$_lnm_style" = suite ]; then
         _lnm_dump=$("$1" list 2>>"$_lnm_module/logs/mount-backend.log") || return 1
-        printf '%s\n' "$_lnm_dump" | _lnm_json_parse "$_lnm_module" normalize-suite /
+        ZIYU_NOMOUNT_INPUT_FORMAT=classic printf '%s\n' "$_lnm_dump" | ZIYU_NOMOUNT_INPUT_FORMAT=classic _lnm_json_parse "$_lnm_module" normalize-suite /
     else
         "$1" rule list --json 2>>"$_lnm_module/logs/mount-backend.log"
     fi
@@ -98,26 +107,16 @@ _lnm_json_parse() {
     ZIYU_NOMOUNT_JSON_TARGET=$(printf '%s' "$3" | sed 's/%/%25/g; s|/|%2F|g')
     ZIYU_NOMOUNT_JSON_SOURCE=$(printf '%s' "${4:-}" | sed 's/%/%25/g; s|/|%2F|g')
     ZIYU_NOMOUNT_JSON_ROOT=$(printf '%s' "$3" | sed 's/%/%25/g; s|/|%2F|g')
-    export ZIYU_NOMOUNT_JSON_TARGET ZIYU_NOMOUNT_JSON_SOURCE ZIYU_NOMOUNT_JSON_ROOT
+    : "${ZIYU_NOMOUNT_INPUT_FORMAT:=${_lnm_style:-classic}}"
+    export ZIYU_NOMOUNT_JSON_TARGET ZIYU_NOMOUNT_JSON_SOURCE ZIYU_NOMOUNT_JSON_ROOT ZIYU_NOMOUNT_INPUT_FORMAT
     if [ "$_lnm_bundled" = 1 ]; then
         _lnm_pyroot="$_lnm_module/common/python"
-        if [ "$2" = pair ]; then
-            PYTHONHOME="$_lnm_pyroot" \
-            PYTHONPATH="$_lnm_module/common:$_lnm_pyroot/lib/python3.14:$_lnm_pyroot/lib/python3.14/site-packages" \
-            LD_LIBRARY_PATH="$_lnm_pyroot/lib:$_lnm_pyroot/lib/python3.14/lib-dynload${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-                "$_lnm_python" "$_lnm_helper" "$2" 2>>"$_lnm_module/logs/mount-backend.log"
-        else
-            PYTHONHOME="$_lnm_pyroot" \
-            PYTHONPATH="$_lnm_module/common:$_lnm_pyroot/lib/python3.14:$_lnm_pyroot/lib/python3.14/site-packages" \
-            LD_LIBRARY_PATH="$_lnm_pyroot/lib:$_lnm_pyroot/lib/python3.14/lib-dynload${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-                "$_lnm_python" "$_lnm_helper" "$2" 2>>"$_lnm_module/logs/mount-backend.log"
-        fi
+        PYTHONHOME="$_lnm_pyroot" \
+        PYTHONPATH="$_lnm_module/common:$_lnm_pyroot/lib/python3.14:$_lnm_pyroot/lib/python3.14/site-packages" \
+        LD_LIBRARY_PATH="$_lnm_pyroot/lib:$_lnm_pyroot/lib/python3.14/lib-dynload${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            "$_lnm_python" "$_lnm_helper" "$2" 2>>"$_lnm_module/logs/mount-backend.log"
     else
-        if [ "$2" = pair ]; then
-            "$_lnm_python" "$_lnm_helper" "$2" 2>>"$_lnm_module/logs/mount-backend.log"
-        else
-            "$_lnm_python" "$_lnm_helper" "$2" 2>>"$_lnm_module/logs/mount-backend.log"
-        fi
+        "$_lnm_python" "$_lnm_helper" "$2" 2>>"$_lnm_module/logs/mount-backend.log"
     fi
 }
 
@@ -127,7 +126,7 @@ _lnm_rule_state() {
     _lnm_mode="$3"
     _lnm_target="$4"
     _lnm_source="${5:-}"
-    _lnm_json=$(_lnm_list_json "$_lnm_cli_path") || return 1
+    _lnm_json=$(_lnm_list_raw "$_lnm_cli_path") || return 1
     _lnm_state=$(printf '%s\n' "$_lnm_json" | _lnm_json_parse "$_lnm_module" "$_lnm_mode" "$_lnm_target" "$_lnm_source") || return 1
     case "$_lnm_state" in present|absent|exact|conflict) printf '%s\n' "$_lnm_state" ;; *) return 1 ;; esac
 }
@@ -141,7 +140,10 @@ ziyu_nomount_reload_window_ready() {
 
 ziyu_nomount_provider_reload_cleanup() (
     _lnm_module=$(_lnm_module "$1")
-    ziyu_nomount_reload_window_ready || return 1
+    ziyu_nomount_reload_window_ready || {
+        _lnm_log "$_lnm_module" "provider reload aborted: reload window not ready (${ZIYU_SOFT_WINDOW_REASON:-unknown})"
+        return 1
+    }
     . "$_lnm_module/common/font_switch_lock.sh" || return 1
     if [ -n "${ZIYU_LIVE_OWNER_PID:-}" ]; then
         # An inherited font transaction may already own the switch lock. Validate
@@ -149,18 +151,34 @@ ziyu_nomount_provider_reload_cleanup() (
         [ "$(ziyu_font_lock_pid "$_lnm_module/.font_switch.lock")" = "$ZIYU_LIVE_OWNER_PID" ] &&
         [ "$(ziyu_font_lock_boot_id "$_lnm_module/.font_switch.lock")" = "$(ziyu_current_boot_id)" ] &&
         [ "$(ziyu_font_lock_starttime "$_lnm_module/.font_switch.lock")" = "$(ziyu_process_starttime "$ZIYU_LIVE_OWNER_PID")" ] &&
-        [ "$(readlink "/proc/self/fd/${ZIYU_LIVE_LOCK_FD:-invalid}")" = "$_lnm_module/.ziyu-state/tmp/font-live.lock" ] || return 1
+        [ "$(readlink "/proc/self/fd/${ZIYU_LIVE_LOCK_FD:-invalid}")" = "$_lnm_module/.ziyu-state/tmp/font-live.lock" ] || {
+            _lnm_log "$_lnm_module" "provider reload aborted: inherited switch lock owner mismatch"
+            return 1
+        }
     else
-        ziyu_font_lock_acquire "$_lnm_module/.font_switch.lock" "$$" || return 1
+        ziyu_font_lock_acquire "$_lnm_module/.font_switch.lock" "$$" || {
+            _lnm_log "$_lnm_module" "provider reload aborted: failed to acquire switch lock"
+            return 1
+        }
         trap 'ziyu_font_lock_release "$_lnm_module/.font_switch.lock" "$$" >/dev/null 2>&1' EXIT
     fi
-    _lnm_cli_path=$(_lnm_cli "$_lnm_module") || return 1
-    _lnm_setup_cli "$_lnm_cli_path" || return 1
+    _lnm_cli_path=$(_lnm_cli "$_lnm_module") || {
+        _lnm_log "$_lnm_module" "provider reload aborted: nm cli unavailable"
+        return 1
+    }
+    _lnm_setup_cli "$_lnm_cli_path" || {
+        _lnm_log "$_lnm_module" "provider reload aborted: nm cli setup failed cli=$_lnm_cli_path"
+        return 1
+    }
     mkdir -p "$_lnm_module/.ziyu-state" || return 1
     _lnm_reload_plan="$_lnm_module/.ziyu-state/nomount-provider-reload.plan"
-    _lnm_reload_json=$(_lnm_list_json "$_lnm_cli_path") || return 1
+    _lnm_reload_json=$(_lnm_list_raw "$_lnm_cli_path") || {
+        _lnm_log "$_lnm_module" "provider reload aborted: nm list failed style=${_lnm_style:-unknown} cli=$_lnm_cli_path"
+        return 1
+    }
     printf '%s\n' "$_lnm_reload_json" | _lnm_json_parse "$_lnm_module" \
         owned-plan-v3 "$_lnm_module" > "$_lnm_reload_plan.tmp.$$" || {
+        _lnm_log "$_lnm_module" "provider reload aborted: owned-plan-v3 failed"
         rm -f "$_lnm_reload_plan.tmp.$$"
         return 1
     }
@@ -202,7 +220,7 @@ ziyu_nomount_provider_reload_cleanup() (
             }
         done < "$_lnm_reload_plan"
         if [ "$_lnm_reload_bad" = 0 ]; then
-            _lnm_after_json=$(_lnm_list_json "$_lnm_cli_path") || _lnm_reload_bad=1
+            _lnm_after_json=$(_lnm_list_raw "$_lnm_cli_path") || _lnm_reload_bad=1
             if [ "$_lnm_reload_bad" = 0 ]; then
                 _lnm_after=$(printf '%s\n' "$_lnm_after_json" | _lnm_json_parse "$_lnm_module" \
                     verify-targets-absent "$_lnm_module" "$_lnm_reload_plan") || _lnm_reload_bad=1
@@ -342,26 +360,26 @@ _lnm_cleanup_rows() {
         rm -f "$_lnm_ledger_file" "${_lnm_ledger_file}.tmp."* 2>/dev/null || true
         return 0
     fi
-    while IFS='|' read -r _lnm_row_boot _lnm_generation _lnm_target _lnm_source; do
-        [ -n "$_lnm_row_boot" ] || continue
-        case "$_lnm_row_boot" in
-            schema=*|state=*|boot_id=*|payload_generation=*) continue ;;
-        esac
-        [ -n "$_lnm_generation" ] && [ -n "$_lnm_target" ] && [ -n "$_lnm_source" ] || { _lnm_bad=1; continue; }
-        [ "$_lnm_row_boot" = "$_lnm_boot" ] || { _lnm_bad=1; continue; }
-        case "$_lnm_target" in /*) ;; *) _lnm_bad=1; continue ;; esac
-        case "$_lnm_source" in "$_lnm_module/.ziyu-payload/"*) ;; *) _lnm_bad=1; continue ;; esac
-        _lnm_rule_state_value=$(_lnm_rule_state "$_lnm_module" "$_lnm_cli_path" pair "$_lnm_target" "$_lnm_source") || { _lnm_bad=1; continue; }
-        case "$_lnm_rule_state_value" in
-            exact)
-                _lnm_mutate "$_lnm_cli_path" del "$_lnm_target" >>"$_lnm_module/logs/mount-backend.log" 2>&1 || { _lnm_bad=1; continue; }
-                _lnm_after=$(_lnm_rule_state "$_lnm_module" "$_lnm_cli_path" pair "$_lnm_target" "$_lnm_source") || { _lnm_bad=1; continue; }
-                [ "$_lnm_after" != exact ] || _lnm_bad=1
-                ;;
-            conflict|absent) ;;
-            *) _lnm_bad=1 ;;
-        esac
-    done < "$_lnm_ledger_file"
+    _lnm_del_plan="${_lnm_ledger_file}.del.$$"
+    _lnm_raw=$(_lnm_list_raw "$_lnm_cli_path") || { rm -f "$_lnm_del_plan"; return 1; }
+    if ! printf '%s\n' "$_lnm_raw" | _lnm_json_parse "$_lnm_module" batch-cleanup-plan "$_lnm_ledger_file" "$_lnm_module|$_lnm_boot" > "$_lnm_del_plan"; then
+        rm -f "$_lnm_del_plan"
+        return 1
+    fi
+    if [ -s "$_lnm_del_plan" ]; then
+        while IFS='|' read -r _lnm_target _lnm_source; do
+            [ -n "$_lnm_target" ] || continue
+            _lnm_mutate "$_lnm_cli_path" del "$_lnm_target" >>"$_lnm_module/logs/mount-backend.log" 2>&1 || _lnm_bad=1
+        done < "$_lnm_del_plan"
+        if [ "$_lnm_bad" -eq 0 ]; then
+            _lnm_after_raw=$(_lnm_list_raw "$_lnm_cli_path") || _lnm_bad=1
+            if [ "$_lnm_bad" -eq 0 ]; then
+                _lnm_after=$(printf '%s\n' "$_lnm_after_raw" | _lnm_json_parse "$_lnm_module" batch-verify-pairs-not-exact "$_lnm_del_plan") || _lnm_bad=1
+                [ "$_lnm_after" = absent ] || _lnm_bad=1
+            fi
+        fi
+    fi
+    rm -f "$_lnm_del_plan"
     [ "$_lnm_bad" -eq 0 ] || return 1
     rm -f "$_lnm_ledger_file" "${_lnm_ledger_file}.tmp."* 2>/dev/null || return 1
     return 0
@@ -404,45 +422,32 @@ ziyu_nomount_apply() (
     _lnm_generation=$(_lnm_hash "$_lnm_manifest") || return 1
     case "$_lnm_generation" in *[!0-9a-f]*) return 1 ;; esac
     [ "${#_lnm_generation}" -eq 64 ] || return 1
-    _lnm_payload_real=$(readlink -f "$_lnm_payload" 2>/dev/null)
-    [ -n "$_lnm_payload_real" ] || return 1
     : > "$_lnm_plan" 2>/dev/null || return 1
     trap 'rm -f "$_lnm_plan"' EXIT HUP INT TERM
-    _lnm_system_fonts=0
-    while IFS='|' read -r _lnm_rel _lnm_expected_hash; do
-        [ -n "$_lnm_rel" ] || continue
-        case "$_lnm_expected_hash" in *[!0-9a-fA-F]*) rm -f "$_lnm_plan"; return 1 ;; esac
-        [ "${#_lnm_expected_hash}" -eq 64 ] || { rm -f "$_lnm_plan"; return 1; }
-        _lnm_source="$_lnm_payload/$_lnm_rel"
-        case "$_lnm_rel" in ''|/*|../*|*/../*|*/..|*'|'*|*'\'*|*"
-"*) rm -f "$_lnm_plan"; return 1 ;; esac
-        [ -f "$_lnm_source" ] && [ -r "$_lnm_source" ] || { rm -f "$_lnm_plan"; return 1; }
-        _lnm_source_real=$(readlink -f "$_lnm_source" 2>/dev/null)
-        case "$_lnm_source_real" in "$_lnm_payload_real"/*) ;; *) rm -f "$_lnm_plan"; return 1 ;; esac
-        _lnm_actual_hash=$(_lnm_hash "$_lnm_source") || { rm -f "$_lnm_plan"; return 1; }
-        [ "$(printf '%s' "$_lnm_actual_hash" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$_lnm_expected_hash" | tr '[:upper:]' '[:lower:]')" ] || { rm -f "$_lnm_plan"; return 1; }
-        _lnm_target=$(_lnm_target_for_rel "$_lnm_rel") || { rm -f "$_lnm_plan"; return 1; }
-        case "$_lnm_target" in /*) ;; *) rm -f "$_lnm_plan"; return 1 ;; esac
-        case "$_lnm_rel" in system/fonts/*) _lnm_system_fonts=1 ;; esac
-        printf '%s|%s\n' "$_lnm_target" "$_lnm_source_real" >> "$_lnm_plan" || { rm -f "$_lnm_plan"; return 1; }
-    done < "$_lnm_manifest"
-    [ "$_lnm_system_fonts" -eq 1 ] && [ -s "$_lnm_plan" ] || { rm -f "$_lnm_plan"; return 1; }
-    _lnm_duplicates=$(awk -F'|' '{ if (seen[$1]++) bad=1 } END { exit !bad }' "$_lnm_plan" 2>/dev/null; printf '%s' "$?")
-    [ "$_lnm_duplicates" = 1 ] || { rm -f "$_lnm_plan"; return 1; }
+    _lnm_json_parse "$_lnm_module" verify-manifest "$_lnm_manifest" "$_lnm_payload" </dev/null > "$_lnm_plan" || {
+        rm -f "$_lnm_plan"
+        return 1
+    }
+    [ -s "$_lnm_plan" ] || { rm -f "$_lnm_plan"; return 1; }
+
+    _lnm_pre_raw=$(_lnm_list_raw "$_lnm_cli_path") || { rm -f "$_lnm_plan"; return 1; }
+    _lnm_pre_state=$(printf '%s\n' "$_lnm_pre_raw" | _lnm_json_parse "$_lnm_module" batch-check-targets "$_lnm_plan") || { rm -f "$_lnm_plan"; return 1; }
+    case "$_lnm_pre_state" in
+        absent) ;;
+        conflict\|*)
+            _lnm_log "$_lnm_module" "target-conflict target=${_lnm_pre_state#conflict|}"
+            rm -f "$_lnm_plan"
+            return 1
+            ;;
+        *)
+            rm -f "$_lnm_plan"
+            return 1
+            ;;
+    esac
 
     _lnm_write_header "$_lnm_ledger_file" applying "$_lnm_boot" "$_lnm_generation" || { rm -f "$_lnm_plan"; return 1; }
     while IFS='|' read -r _lnm_target _lnm_source; do
-        _lnm_existing=$(_lnm_rule_state "$_lnm_module" "$_lnm_cli_path" target "$_lnm_target") || {
-            _lnm_cleanup_rows "$_lnm_module" "$_lnm_ledger_file" "$_lnm_cli_path" "$_lnm_boot" || { rm -f "$_lnm_plan"; return 2; }
-            rm -f "$_lnm_plan"
-            return 1
-        }
-        if [ "$_lnm_existing" = present ]; then
-            _lnm_log "$_lnm_module" "target-conflict target=$_lnm_target"
-            _lnm_cleanup_rows "$_lnm_module" "$_lnm_ledger_file" "$_lnm_cli_path" "$_lnm_boot" || { rm -f "$_lnm_plan"; return 2; }
-            rm -f "$_lnm_plan"
-            return 1
-        fi
+        [ -n "$_lnm_target" ] && [ -n "$_lnm_source" ] || continue
         if ! _lnm_mutate "$_lnm_cli_path" add "$_lnm_target" "$_lnm_source" >>"$_lnm_module/logs/mount-backend.log" 2>&1; then
             _lnm_failed_state=$(_lnm_rule_state "$_lnm_module" "$_lnm_cli_path" pair "$_lnm_target" "$_lnm_source") || { rm -f "$_lnm_plan"; return 2; }
             if [ "$_lnm_failed_state" = exact ]; then
@@ -459,17 +464,22 @@ ziyu_nomount_apply() (
             rm -f "$_lnm_plan"
             return 2
         }
-        _lnm_verify=$(_lnm_rule_state "$_lnm_module" "$_lnm_cli_path" pair "$_lnm_target" "$_lnm_source") || {
-            _lnm_cleanup_rows "$_lnm_module" "$_lnm_ledger_file" "$_lnm_cli_path" "$_lnm_boot" || { rm -f "$_lnm_plan"; return 2; }
-            rm -f "$_lnm_plan"
-            return 1
-        }
-        if [ "$_lnm_verify" != exact ]; then
-            _lnm_cleanup_rows "$_lnm_module" "$_lnm_ledger_file" "$_lnm_cli_path" "$_lnm_boot" || { rm -f "$_lnm_plan"; return 2; }
-            rm -f "$_lnm_plan"
-            return 1
-        fi
     done < "$_lnm_plan"
+    _lnm_post_raw=$(_lnm_list_raw "$_lnm_cli_path") || {
+        _lnm_cleanup_rows "$_lnm_module" "$_lnm_ledger_file" "$_lnm_cli_path" "$_lnm_boot" || { rm -f "$_lnm_plan"; return 2; }
+        rm -f "$_lnm_plan"
+        return 1
+    }
+    _lnm_post_state=$(printf '%s\n' "$_lnm_post_raw" | _lnm_json_parse "$_lnm_module" batch-verify-pairs "$_lnm_plan") || {
+        _lnm_cleanup_rows "$_lnm_module" "$_lnm_ledger_file" "$_lnm_cli_path" "$_lnm_boot" || { rm -f "$_lnm_plan"; return 2; }
+        rm -f "$_lnm_plan"
+        return 1
+    }
+    if [ "$_lnm_post_state" != exact ]; then
+        _lnm_cleanup_rows "$_lnm_module" "$_lnm_ledger_file" "$_lnm_cli_path" "$_lnm_boot" || { rm -f "$_lnm_plan"; return 2; }
+        rm -f "$_lnm_plan"
+        return 1
+    fi
     _lnm_set_ledger_state "$_lnm_ledger_file" committed || return 2
     rm -f "$_lnm_plan"
     _lnm_log "$_lnm_module" "transaction-committed rules=$(awk -F'|' 'NF==4 {n++} END{print n+0}' "$_lnm_ledger_file") generation=$_lnm_generation"

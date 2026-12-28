@@ -1188,7 +1188,7 @@ def _open_stock_container(stock: Path, face_index: int) -> tuple[TTFont, TTColle
         if face_index > 0:
             raise CompilerError("目标要求 collection face，但原厂字体不是集合")
         return _open_face(stock, 0), None
-    collection = TTCollection(str(stock), lazy=False)
+    collection = TTCollection(str(stock), lazy=True)
     if face_index < 0 or face_index >= len(collection.fonts):
         collection.close()
         raise CompilerError(f"原厂 collection faceIndex={face_index} 越界")
@@ -1206,7 +1206,7 @@ def _copy_compiled_face_into_stock_container(
             raise CompilerError("目标要求 collection face，但原厂字体不是集合")
         _save_font(compiled_face, output)
         return
-    collection = TTCollection(str(stock), lazy=False)
+    collection = TTCollection(str(stock), lazy=True)
     try:
         if face_index < 0 or face_index >= len(collection.fonts):
             raise CompilerError(f"原厂 collection faceIndex={face_index} 越界")
@@ -1400,7 +1400,14 @@ def _line_contract_from_target(target: dict[str, Any], stock_profile: dict[str, 
     return slot_plan_engine.line_contract(metrics)
 
 
+def _preserve_line_metrics(target: dict[str, Any]) -> bool:
+    return (os.environ.get("ZIYU_PRESERVE_LINE_METRICS") == "1"
+            and str(target.get("role") or "") in GENERAL_ROLES)
+
+
 def _apply_target_line_contract(font: TTFont, target: dict[str, Any], stock_profile: dict[str, Any]) -> None:
+    if _preserve_line_metrics(target):
+        return
     slot = {"lineContract": _line_contract_from_target(target, stock_profile)}
     slot_build.apply_line_contract(font, slot)
     if "MVAR" in font:
@@ -1599,7 +1606,8 @@ def _compile_source_as_base(
                 f"source-as-base 不允许改变目标 outline flavor：{source_kind} -> {target_kind}"
             )
 
-        slot_build.apply_line_contract(compiled, geometry)
+        if not _preserve_line_metrics(target):
+            slot_build.apply_line_contract(compiled, geometry)
         if source_kind == "glyf":
             transformed = slot_build.apply_outline_transforms(compiled, geometry)
         else:

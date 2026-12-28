@@ -4,7 +4,7 @@ ziyu_display_config_directory() {
     _zdcs_module="$1"; _zdcs_path=; _zdcs_schema=
     _zdcs_pointer="$_zdcs_module/config/display-config-storage.conf"
     if [ -f "$_zdcs_pointer" ] && [ ! -L "$_zdcs_pointer" ]; then
-        _zdcs_bytes=$(wc -c < "$_zdcs_pointer" 2>/dev/null)
+        _zdcs_bytes=$(stat -c '%s' "$_zdcs_pointer" 2>/dev/null || wc -c < "$_zdcs_pointer" 2>/dev/null | tr -d '[:space:]')
         case "$_zdcs_bytes" in ''|*[!0-9]*) return 1 ;; esac
         [ "${#_zdcs_bytes}" -le 5 ] && [ "$_zdcs_bytes" -le 4096 ] || return 1
         _zdcs_lines=0

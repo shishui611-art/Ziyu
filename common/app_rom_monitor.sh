@@ -110,7 +110,7 @@ _zbg_app_rom_check_locked() (
         [ -n "$_arm_fp" ] || { _arm_reply unavailable '系统版本信息不可用，本次未启动扫描'; return; }
         _zbg_write_ota_marker "$MODDIR" "$_arm_fp" "$_arm_fp" 0 "$(_zbg_boot_id)" || return 1
         _zbg_invalidate_cache "$MODDIR" || return 1
-        if _zbg_effective_custom_font "$MODDIR"; then
+        if _zbg_effective_custom_font "$MODDIR" && _zbg_auto_disable_enabled "$MODDIR"; then
             _zbg_create_disable "$MODDIR" ota_hold "$(_zbg_boot_id)" || return 1
         fi
         _zbg_log "$MODDIR" "App observed ROM change old=$_arm_old new=$_arm_rom; scheduling trusted rescan"

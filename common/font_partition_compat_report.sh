@@ -121,7 +121,7 @@ _fpc_state() {
     else printf missing
     fi
 }
-_fpc_bytes() { [ -f "$1" ] && wc -c < "$1" 2>/dev/null | tr -d '[:space:]'; }
+_fpc_bytes() { [ -f "$1" ] && { stat -c '%s' "$1" 2>/dev/null || wc -c < "$1" 2>/dev/null | tr -d '[:space:]'; }; }
 _fpc_count_fonts() {
     find "$1" -maxdepth 4 \( -type f -o -type l \) \
         \( -iname '*.ttf' -o -iname '*.otf' -o -iname '*.ttc' -o -iname '*.otc' \) -print 2>/dev/null | wc -l | tr -d '[:space:]'

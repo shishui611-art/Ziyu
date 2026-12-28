@@ -10,7 +10,13 @@ case "${KSU_LATE_LOAD:-}:${KSU_RUNTIME_MODE:-}" in
     *) exit 0 ;;
 esac
 
-if [ -f "$MODDIR/common/boot_ota_guard.sh" ]; then
+_ll_rescue=0
+if [ -f "$MODDIR/config/tools/boot-rescue.conf" ] && [ ! -L "$MODDIR/config/tools/boot-rescue.conf" ]; then
+    while IFS='=' read -r _ll_k _ll_v || [ -n "$_ll_k" ]; do
+        [ "$_ll_k" = enabled ] && [ "$_ll_v" = 1 ] && _ll_rescue=1
+    done < "$MODDIR/config/tools/boot-rescue.conf"
+fi
+if [ "$_ll_rescue" = 1 ] && [ -f "$MODDIR/common/boot_ota_guard.sh" ]; then
     MODDIR="$MODDIR" MODULE_DIR="$MODDIR" sh "$MODDIR/common/boot_ota_guard.sh" hook "$MODDIR" \
         >> "$MODDIR/logs/boot-ota-guard.log" 2>&1
     _boot_guard_rc=$?

@@ -26,8 +26,8 @@ import tempfile
 import unicodedata
 from typing import Any
 
-from fontTools.ttLib import TTCollection, TTFont
-from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
+PREVIEW_CACHE_SCHEMA = 'ziyu-preview-compat-cache-v1'
+PREVIEW_MAX_CACHE_BYTES = 16 * 1024
 
 VECTOR_COLOR_TABLES = frozenset(('COLR', 'SVG '))
 BITMAP_COLOR_TABLES = frozenset(('CBDT', 'CBLC', 'sbix'))
@@ -302,6 +302,8 @@ def _safe_update_format4(font: TTFont, table: Any, additions: dict[int, str], ha
         if not has_format12:
             # Create a Unicode full-repertoire format-12 subtable so all BMP
             # mappings remain reachable when format-4 cannot grow further.
+            from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
+
             f12 = CmapSubtable.newSubtable(12)
             f12.platformID = 3
             f12.platEncID = 10
@@ -376,8 +378,14 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _source_stat_identity(path: Path) -> tuple[int, int, int, int, int]:
+    st = path.stat()
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
 def repair_file_cmap(source: Path, output: Path) -> dict[str, Any]:
     """Write a cmap-repaired copy via FontMetricsIO, keeping COLR/CPAL/glyf raw."""
+    from fontTools.ttLib import TTFont
     from font_digest_cache import file_identity
     from font_metrics_io import FontMetricsIO
 
@@ -415,6 +423,79 @@ def repair_file_cmap(source: Path, output: Path) -> dict[str, Any]:
             tmp_path.unlink(missing_ok=True)
             raise
     return {**info, 'written': True, 'sha256': _sha256(output)}
+
+
+def repair_file_cmap_cached(
+    source: Path, output: Path, cache: Path | None = None
+) -> dict[str, Any]:
+    """Skip fontTools import and cmap scan when unchanged source needs no repair."""
+    source = Path(source)
+    before = _source_stat_identity(source)
+    cache_file: Path | None = None
+    abs_source = str(source.absolute())
+    if cache is not None and not cache.is_symlink() and not cache.parent.is_symlink():
+        key = hashlib.sha256(abs_source.encode('utf-8')).hexdigest()
+        cache_file = cache / (key + '.json')
+        try:
+            if not cache_file.is_symlink() and cache_file.stat().st_size <= PREVIEW_MAX_CACHE_BYTES:
+                saved = json.loads(cache_file.read_text(encoding='utf-8'))
+                if (
+                    saved.get('schema') == PREVIEW_CACHE_SCHEMA
+                    and saved.get('source') == abs_source
+                    and saved.get('identity') == list(before)
+                    and saved.get('needsRepair') is False
+                    and _source_stat_identity(source) == before
+                ):
+                    return {
+                        'repaired': 0,
+                        'hanRepaired': 0,
+                        'spaceRepaired': 0,
+                        'written': False,
+                        'cached': True,
+                    }
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    result = repair_file_cmap(source, output)
+    if (
+        cache_file is not None
+        and not result.get('written')
+        and result.get('repaired', 0) == 0
+        and _source_stat_identity(source) == before
+    ):
+        temporary: Path | None = None
+        try:
+            cache.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps(
+                {
+                    'schema': PREVIEW_CACHE_SCHEMA,
+                    'source': abs_source,
+                    'identity': before,
+                    'needsRepair': False,
+                },
+                ensure_ascii=False,
+            ).encode('utf-8')
+            if len(payload) <= PREVIEW_MAX_CACHE_BYTES and not cache_file.is_symlink():
+                fd, name = tempfile.mkstemp(prefix='.preview-', dir=cache)
+                temporary = Path(name)
+                with os.fdopen(fd, 'wb') as stream:
+                    stream.write(payload)
+                if _source_stat_identity(source) == before:
+                    os.replace(temporary, cache_file)
+                entries = [p for p in cache.glob('*.json') if p.is_file() and not p.is_symlink()]
+                if len(entries) > 256:
+                    for old in sorted(entries, key=lambda p: p.stat().st_mtime_ns)[: len(entries) - 256]:
+                        if old != cache_file:
+                            old.unlink(missing_ok=True)
+        except OSError:
+            pass
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    return result
 
 
 def repair_staged_aliases(stage: Path) -> dict[str, int]:
@@ -650,6 +731,8 @@ def transfer_colr_v0_glyph(
 
 
 def inspect_path(path: Path) -> dict[str, Any]:
+    from fontTools.ttLib import TTFont
+
     with path.open('rb') as stream:
         is_ttc = stream.read(4) == b'ttcf'
     kwargs = {'fontNumber': 0} if is_ttc else {}
@@ -675,6 +758,7 @@ def main() -> int:
     p_preview = sub.add_parser('repair-preview')
     p_preview.add_argument('source', type=Path)
     p_preview.add_argument('output', type=Path)
+    p_preview.add_argument('--cache', type=Path, default=None)
 
     args = parser.parse_args()
     try:
@@ -687,7 +771,7 @@ def main() -> int:
                 return 1
             return 0 if info['textCapable'] else 2
         if args.command == 'repair-preview':
-            result = repair_file_cmap(args.source, args.output)
+            result = repair_file_cmap_cached(args.source, args.output, args.cache)
             print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
             return 0 if result.get('written') else 3
     except Exception as error:

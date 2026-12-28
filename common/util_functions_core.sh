@@ -245,6 +245,66 @@ check_android_version() {
     esac
 }
 
+_ziyu_inventory_rom_kind() {
+    _inv_mod="${MODDIR:-${MODULE_DIR:-${MODPATH:-}}}"
+    _inv_file="$_inv_mod/config/device_font_inventory.json"
+    [ -n "$_inv_mod" ] && [ -f "$_inv_file" ] && [ ! -L "$_inv_file" ] || return 1
+    _inv_vals=$(awk '
+        /^  "state": "/ && state == "" { v = $0; sub(/^  "state": "/, "", v); sub(/".*$/, "", v); state = v }
+        /^  "buildKey": "/ && bkey == "" { v = $0; sub(/^  "buildKey": "/, "", v); sub(/".*$/, "", v); bkey = v }
+        /^  "romKind": "/ && rkind == "" { v = $0; sub(/^  "romKind": "/, "", v); sub(/".*$/, "", v); rkind = v }
+        END { if (state == "ready" && rkind != "") printf "%s|%s\n", rkind, bkey }
+    ' "$_inv_file" 2>/dev/null)
+    [ -n "$_inv_vals" ] || return 1
+    _inv_kind="${_inv_vals%%\|*}"
+    _inv_build="${_inv_vals#*\|}"
+    _cur_fp=$(getprop ro.build.fingerprint 2>/dev/null || true)
+    if [ -n "$_cur_fp" ] && [ -n "$_inv_build" ] && [ "$_cur_fp" != "$_inv_build" ]; then
+        return 1
+    fi
+    printf '%s\n' "$_inv_kind"
+    return 0
+}
+
+_ziyu_has_hyperos_system_evidence() {
+    _inv_rom=$(_ziyu_inventory_rom_kind 2>/dev/null || true)
+    case "$_inv_rom" in
+        hyperos) return 0 ;;
+        coloros) return 1 ;;
+    esac
+
+    if [ -e /system/fonts/MiSansVF.ttf ] || [ -e /system/fonts/MiLanProVF.ttf ] || \
+       [ -e /system/fonts/MiSans-Regular.ttf ] || [ -e /product/fonts/MiSansVF.ttf ] || \
+       [ -d /mi_ext ] || [ -f /system_ext/etc/miui_version ]; then
+        return 0
+    fi
+
+    if [ "${IS_COLOROS:-false}" = "true" ] || [ -d /data/oplus/os ] || [ -d /system_ext/oplus ] || \
+       [ -e /system/fonts/SysSans-Hans-Regular.ttf ] || [ -e /system/fonts/SysFont-Hans-Regular.ttf ]; then
+        return 1
+    fi
+
+    _brand_probe=$(
+        {
+            getprop ro.product.vendor.brand 2>/dev/null
+            getprop ro.product.odm.brand 2>/dev/null
+            getprop ro.product.system.brand 2>/dev/null
+            getprop ro.product.brand 2>/dev/null
+            getprop ro.product.vendor.manufacturer 2>/dev/null
+            getprop ro.build.fingerprint 2>/dev/null
+        } | tr '[:upper:]' '[:lower:]' | tr '\n' ' '
+    )
+    case "$_brand_probe" in
+        *xiaomi*|*redmi*|*poco*|*blackshark*|*miui*)
+            return 0
+            ;;
+        *oppo*|*oneplus*|*realme*|*vivo*|*iqoo*|*samsung*|*meizu*|*huawei*|*honor*|*google*|*motorola*|*sony*|*asus*|*nubia*|*nothing*)
+            return 1
+            ;;
+    esac
+    return 0
+}
+
 # ============================================================
 # 检测 ColorOS
 # ============================================================
@@ -272,6 +332,14 @@ check_coloros() {
         fi
     fi
 
+    if [ "$IS_COLOROS" = "true" ] && [ ! -d /data/oplus/os ] && [ ! -d /system_ext/oplus ]; then
+        if [ "$(_ziyu_inventory_rom_kind 2>/dev/null || true)" = "hyperos" ] || \
+           [ -e /system/fonts/MiSansVF.ttf ] || [ -d /mi_ext ]; then
+            IS_COLOROS="false"
+            COLOROS_VERSION=""
+        fi
+    fi
+
     if [ "$IS_COLOROS" = "true" ]; then
         log_rom_detection_once coloros "$COLOROS_VERSION" "检测到 ColorOS 版本: $COLOROS_VERSION"
     fi
@@ -281,21 +349,27 @@ check_coloros() {
 # 检测 HyperOS / MIUI（小米/红米/POCO）
 # ============================================================
 # HyperOS 优先用 ro.mi.os.version.* 判断（MIUI 时代没有这几个属性）
-# 找不到再退回 ro.miui.ui.version.code 判断老 MIUI 机型
+# 找不到再退回 ro.miui.ui.version.code 判断老 MIUI 机型，并用本机系统证据过滤伪装属性
 check_hyperos() {
     IS_HYPEROS="false"
     HYPEROS_VERSION=""
+    _hyperos_candidate=""
 
     if getprop ro.mi.os.version.name >/dev/null 2>&1 && [ -n "$(getprop ro.mi.os.version.name 2>/dev/null)" ]; then
-        IS_HYPEROS="true"
-        HYPEROS_VERSION=$(getprop ro.mi.os.version.name 2>/dev/null || echo "")
+        _hyperos_candidate=$(getprop ro.mi.os.version.name 2>/dev/null || echo "")
     elif getprop ro.miui.ui.version.code >/dev/null 2>&1 && [ -n "$(getprop ro.miui.ui.version.code 2>/dev/null)" ]; then
-        IS_HYPEROS="true"
-        HYPEROS_VERSION="MIUI-$(getprop ro.miui.ui.version.code 2>/dev/null || echo "")"
+        _hyperos_candidate="MIUI-$(getprop ro.miui.ui.version.code 2>/dev/null || echo "")"
     fi
 
-    if [ "$IS_HYPEROS" = "true" ]; then
-        log_rom_detection_once hyperos "$HYPEROS_VERSION" "检测到 HyperOS/MIUI 版本: $HYPEROS_VERSION"
+    if [ -n "$_hyperos_candidate" ]; then
+        if _ziyu_has_hyperos_system_evidence; then
+            IS_HYPEROS="true"
+            HYPEROS_VERSION="$_hyperos_candidate"
+            log_rom_detection_once hyperos "$HYPEROS_VERSION" "检测到 HyperOS/MIUI 版本: $HYPEROS_VERSION"
+        else
+            log_rom_detection_once hyperos-ignored "${_hyperos_candidate}|${IS_COLOROS}" \
+                "忽略非 HyperOS/MIUI 系统的兼容属性 ($_hyperos_candidate)，保持当前系统识别 (ColorOS=$IS_COLOROS)"
+        fi
     fi
 }
 

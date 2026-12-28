@@ -31,10 +31,14 @@ import_unzip() {
     fi
 }
 
+import_file_size() {
+    stat -c '%s' "$1" 2>/dev/null || wc -c < "$1" 2>/dev/null | tr -d '[:space:]'
+}
+
 import_file_hash() {
     if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" 2>/dev/null | awk '{print $1}'
     elif command -v md5sum >/dev/null 2>&1; then md5sum "$1" 2>/dev/null | awk '{print $1}'
-    else wc -c < "$1" 2>/dev/null | tr -d '[:space:]'
+    else import_file_size "$1"
     fi
 }
 
@@ -251,8 +255,8 @@ import_copy_unique() {
     mkdir -p "$_dest_dir" 2>/dev/null || return 1
     _stem="${_dest_name%.*}"; _ext="${_dest_name##*.}"; _target="$_dest_dir/$_dest_name"; _n=2
     while [ -e "$_target" ]; do
-        _old_size=$(wc -c < "$_target" 2>/dev/null | tr -d '[:space:]')
-        _new_size=$(wc -c < "$_src" 2>/dev/null | tr -d '[:space:]')
+        _old_size=$(import_file_size "$_target")
+        _new_size=$(import_file_size "$_src")
         if [ "$_old_size" = "$_new_size" ] && cmp -s "$_target" "$_src" 2>/dev/null; then
             printf '%s\n' "$_target"; return 0
         fi
@@ -269,7 +273,7 @@ import_list_json() {
     printf '{"status":"ok","data":{"path":"%s","packages":[' "$(json_escape "$USER_IMPORT_DIR")"
     for _zip in "$USER_IMPORT_DIR"/*.zip "$USER_IMPORT_DIR"/*.ZIP "$USER_IMPORT_DIR"/*.mtz "$USER_IMPORT_DIR"/*.MTZ; do
         [ -f "$_zip" ] || continue
-        _base=$(basename "$_zip"); _bytes=$(wc -c < "$_zip" 2>/dev/null | tr -d '[:space:]')
+        _base=$(basename "$_zip"); _bytes=$(import_file_size "$_zip")
         case "$_bytes" in ''|*[!0-9]*) _bytes=0 ;; esac
         _date=$(stat -c '%y' "$_zip" 2>/dev/null | cut -c1-16)
         _prop=$(import_unzip -p "$_zip" module.prop 2>/dev/null | tr -d '\r')
@@ -290,7 +294,7 @@ import_list_json() {
 import_zip_package() {
     _zip=$(find_import_zip "$1") || { printf '{"status":"error","message":"未找到指定字体包"}\n'; return 0; }
     _zip_name=$(basename "$_zip")
-    _zip_bytes=$(wc -c < "$_zip" 2>/dev/null | tr -d '[:space:]')
+    _zip_bytes=$(import_file_size "$_zip")
     case "$_zip_bytes" in ''|*[!0-9]*) _zip_bytes=0 ;; esac
     if [ "$_zip_bytes" -le 0 ] || [ "$_zip_bytes" -gt "$IMPORT_MAX_ZIP_BYTES" ]; then
         printf '{"status":"error","message":"字体包为空或超过 %s MB 限制"}\n' "$((IMPORT_MAX_ZIP_BYTES / 1024 / 1024))"; return 0
@@ -371,7 +375,7 @@ EOF_PROBE
         fi
         _family="${_probe_family:-$(import_detect_family "$_base")}"
         _variable="${_probe_variable:-$FONT_CHECK_VARIABLE}"
-        _size=$(wc -c < "$_f" 2>/dev/null | tr -d '[:space:]'); case "$_size" in ''|*[!0-9]*) _size=0 ;; esac
+        _size=$(import_file_size "$_f"); case "$_size" in ''|*[!0-9]*) _size=0 ;; esac
         _class=$(import_name_class "$_base")
         _role=$(import_weight_role_from_class "$_probe_weight" "$_base")
         _italic="${_probe_italic:-false}"

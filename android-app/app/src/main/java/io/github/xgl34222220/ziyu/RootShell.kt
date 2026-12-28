@@ -80,6 +80,7 @@ private suspend fun executeProcess(command: List<String>, timeoutMs: Long, frame
         val buffer = ByteArray(8_192)
         val startedAt = System.nanoTime()
         var exitedAt: Long? = null
+        var idlePolls = 0
         try {
             // No command accepts interactive input. Closing stdin also lets commands waiting
             // for EOF finish normally. Descendants can inherit pipes, so a framed
@@ -114,11 +115,24 @@ private suspend fun executeProcess(command: List<String>, timeoutMs: Long, frame
                 }
                 // Suspending checks avoid uninterruptible waitFor/readText workers. Both pipes
                 // are drained together so a full stderr pipe cannot stall a stdout reader.
-                delay(minOf(when {
-                    outputBytes > 0 -> 1L
+                val waitMs = when {
+                    outputBytes > 0 -> {
+                        idlePolls = 0
+                        1L
+                    }
                     exitedAt != null -> 10L
-                    else -> 50L
-                }, remaining))
+                    else -> {
+                        val backoff = when (idlePolls) {
+                            0 -> 5L
+                            1 -> 10L
+                            2 -> 20L
+                            else -> 50L
+                        }
+                        if (idlePolls < 3) idlePolls++
+                        backoff
+                    }
+                }
+                delay(minOf(waitMs, remaining))
             }
             @Suppress("UNREACHABLE_CODE")
             error("Process loop ended unexpectedly")

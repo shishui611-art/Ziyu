@@ -244,6 +244,11 @@ class ThemeStore:
                 if entry and (current not in (entry['original'], entry.get('applied'), entry.get('previous_applied'))
                               or self.digests.sha256(original) != entry['original']):
                     raise OSError('主题字体已被其他应用修改，已保留备份')
+                # Cross-reboot idempotent fast path: skip redundant checks and fsync writes.
+                if (entry and current == source_hash and entry.get('applied') == source_hash
+                        and not entry.get('previous_applied')):
+                    replaced += 1
+                    continue
                 try:
                     self.guard.check(source, original)
                 except (ValueError, KeyError) as error:

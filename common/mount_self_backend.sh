@@ -23,6 +23,32 @@ ziyu_self_mount_stage_for_manager() {
     esac
 }
 
+_ziyu_overlay_source_name() {
+    case "${ROOT_MANAGER:-}" in
+        APatch) printf 'APatch\n'; return 0 ;;
+        Magisk) printf 'overlay\n'; return 0 ;;
+        KernelSU|KernelSU*|SukiSU|SukiSU*|FinaSU) printf 'KSU\n'; return 0 ;;
+    esac
+    if [ -n "${APATCH_VER_CODE:-}" ] && [ -z "${SUKISU_VER_CODE:-}${MAGISK_VER_CODE:-}" ]; then
+        printf 'APatch\n'
+        return 0
+    fi
+    case "$(printf '%s' "${APATCH:-}" | tr '[:upper:]' '[:lower:]')" in
+        ''|0|false|no|off|disabled) ;;
+        *)
+            if [ -z "${KSU_VER_CODE:-}${SUKISU_VER_CODE:-}${MAGISK_VER_CODE:-}" ]; then
+                printf 'APatch\n'
+                return 0
+            fi
+            ;;
+    esac
+    if [ -n "${MAGISK_VER_CODE:-}" ]; then
+        printf 'overlay\n'
+        return 0
+    fi
+    printf 'KSU\n'
+}
+
 _ziyu_overlay_mount_dir() {
     _lsomb_source=$(_ziyu_atomic_real_target "$1")
     _lsomb_target="$2"
@@ -68,17 +94,17 @@ _ziyu_overlay_mount_dir() {
         [ -z "$_lsomb_compat" ] || _lsomb_profiles="android-compat $_lsomb_profiles"
     fi
     _lsomb_casefold_before=$(_ziyu_overlay_casefold_message "$_lsomb_source")
-    if _ziyu_overlay_try_profiles; then
+    _lsomb_casefold_detected=0
+    if _ziyu_overlay_try_profiles 1; then
         return 0
     fi
-    _lsomb_casefold_after=$(_ziyu_overlay_casefold_message "$_lsomb_source")
-    if [ -n "$_lsomb_casefold_after" ] && [ "$_lsomb_casefold_after" != "$_lsomb_casefold_before" ]; then
+    if [ "$_lsomb_casefold_detected" = 1 ]; then
         _ziyu_self_log '内核拒绝 F2FS 字体下层，正在准备磁盘兼容层并重试 OverlayFS'
         _ZIYU_OVERLAY_FAILURE_STAGE=ext4-layer-prepare-failed
         _ziyu_overlay_prepare_ext4_layer "$_lsomb_source" "$_lsomb_target" "$_lsomb_key" || return 1
         _lsomb_base="ro,lowerdir=$_ZIYU_OVERLAY_COMPAT_SOURCE:$_lsomb_lower"
         _ZIYU_OVERLAY_FAILURE_STAGE=mount-rejected
-        _ziyu_overlay_try_profiles && return 0
+        _ziyu_overlay_try_profiles 0 && return 0
     fi
     _ziyu_mount_diag_kernel
     _ziyu_self_log "OverlayFS 参数及兼容层尝试失败：target=$_lsomb_target；详见 logs/mount-diagnostics.log"
@@ -86,15 +112,24 @@ _ziyu_overlay_mount_dir() {
 }
 
 _ziyu_overlay_try_profiles() {
+    _lsomb_check_casefold="${1:-0}"
+    _lsomb_dev=$(_ziyu_overlay_source_name)
     for _lsomb_profile in $_lsomb_profiles; do
         _lsomb_options="$_lsomb_base"
         case "$_lsomb_profile" in *compat) _lsomb_options="$_lsomb_options$_lsomb_compat" ;; esac
         case "$_lsomb_profile" in android-*) _lsomb_options="$_lsomb_options,override_creds=off" ;; esac
         if _ziyu_mount_observe "overlay-$_lsomb_profile" _ziyu_mount_cmd \
-            -t overlay KSU -o "$_lsomb_options" "$_lsomb_target"; then
+            -t overlay "$_lsomb_dev" -o "$_lsomb_options" "$_lsomb_target"; then
             _ZIYU_OVERLAY_FAILURE_STAGE=none
-            _ziyu_self_log "OverlayFS 已挂载：target=$_lsomb_target profile=$_lsomb_profile；等待完整负载及 PID 1 验证"
+            _ziyu_self_log "OverlayFS 已挂载：target=$_lsomb_target profile=$_lsomb_profile source=$_lsomb_dev；等待完整负载及 PID 1 验证"
             return 0
+        fi
+        if [ "$_lsomb_check_casefold" = 1 ]; then
+            _lsomb_casefold_after=$(_ziyu_overlay_casefold_message "$_lsomb_source")
+            if [ -n "$_lsomb_casefold_after" ] && [ "$_lsomb_casefold_after" != "$_lsomb_casefold_before" ]; then
+                _lsomb_casefold_detected=1
+                return 1
+            fi
         fi
     done
     return 1
@@ -131,10 +166,15 @@ _ziyu_capture_lower_dir() {
         _ziyu_mount_observe lower-journal-cleanup _ziyu_umount_cmd "$_lscld_lower"
         return 1
     }
-    # Android toybox parses "private", while util-linux also has --make-private.
-    # A propagation change ignores the source/type at the kernel boundary.
-    _ziyu_mount_observe lower-private _ziyu_mount_cmd -o private none "$_lscld_lower" || \
-        _ziyu_mount_observe lower-private-util-linux _ziyu_mount_cmd --make-private none "$_lscld_lower" || return 1
+    # BusyBox/util-linux supports --make-private <target>; Toybox uses -o private none <target>.
+    # Try quietly in priority order so an incompatible applet does not trigger a dmesg snapshot.
+    if _ziyu_mount_cmd --make-private "$_lscld_lower" >/dev/null 2>&1 || \
+       _ziyu_mount_cmd -o private none "$_lscld_lower" >/dev/null 2>&1 || \
+       _ziyu_mount_cmd --make-private none "$_lscld_lower" >/dev/null 2>&1; then
+        :
+    else
+        _ziyu_mount_observe lower-private _ziyu_mount_cmd --make-private "$_lscld_lower" || return 1
+    fi
     awk -v target="$_lscld_lower" '$5==target {found=1; for(i=7;i<=NF && $i!="-";i++) if ($i ~ /^(shared|master|propagate_from):/) bad=1} END {exit !(found && !bad)}' \
         "${ZIYU_SELF_MOUNTINFO:-/proc/self/mountinfo}" || {
             _ziyu_self_log "lower 挂载传播隔离未通过验证：$_lscld_lower"
@@ -221,18 +261,26 @@ _ziyu_mirror_mount_dir() {
     done < "$_lsmmd_files"
     rm -f "$_lsmmd_files"
     _ziyu_atomic_tree_visible "$_lsmmd_source" "$_lsmmd_mirror" mirror || return 1
-    _ziyu_mount_observe mirror-bind _ziyu_mount_cmd -o bind "$_lsmmd_mirror" "$_lsmmd_target" || return 1
+    _lsmmd_single_ro=0
+    if _ziyu_mount_observe mirror-bind-ro _ziyu_mount_cmd -o bind,ro "$_lsmmd_mirror" "$_lsmmd_target"; then
+        _lsmmd_single_ro=1
+    else
+        _ziyu_mount_observe mirror-bind _ziyu_mount_cmd -o bind "$_lsmmd_mirror" "$_lsmmd_target" || return 1
+    fi
     printf '%s\n' "$_lsmmd_target" >> "$_lsme_mount_list" || {
         _ziyu_mount_observe mirror-journal-cleanup _ziyu_umount_cmd "$_lsmmd_target"
         return 1
     }
-    # Toybox resolves remounts through /proc/mounts, which describes a bind
-    # using its backing device. BusyBox can remount the explicit bind paths.
-    if [ -z "${ZIYU_SELF_MOUNT_COMMAND:-}" ] && _ziyu_overlay_select_loop_mounter; then
-        _ziyu_mount_observe mirror-readonly "$_ZIYU_OVERLAY_LOOP_MOUNTER" mount \
-            -o remount,bind,ro "$_lsmmd_mirror" "$_lsmmd_target" || return 1
-    else
-        _ziyu_mount_observe mirror-readonly _ziyu_mount_cmd -o remount,bind,ro "$_lsmmd_target" || return 1
+    if [ "$_lsmmd_single_ro" = 0 ] || ! awk -v target="$_lsmmd_target" '$5==target {ro=($6 ~ /(^|,)ro(,|$)/)} END {exit !ro}' \
+        "${ZIYU_SELF_MOUNTINFO:-/proc/self/mountinfo}"; then
+        # Toybox resolves remounts through /proc/mounts, which describes a bind
+        # using its backing device. BusyBox can remount the explicit bind paths.
+        if [ -z "${ZIYU_SELF_MOUNT_COMMAND:-}" ] && _ziyu_overlay_select_loop_mounter; then
+            _ziyu_mount_observe mirror-readonly "$_ZIYU_OVERLAY_LOOP_MOUNTER" mount \
+                -o remount,bind,ro "$_lsmmd_mirror" "$_lsmmd_target" || return 1
+        else
+            _ziyu_mount_observe mirror-readonly _ziyu_mount_cmd -o remount,bind,ro "$_lsmmd_target" || return 1
+        fi
     fi
     awk -v target="$_lsmmd_target" '$5==target {ro=($6 ~ /(^|,)ro(,|$)/)} END {exit !ro}' \
         "${ZIYU_SELF_MOUNTINFO:-/proc/self/mountinfo}" || return 1

@@ -370,7 +370,8 @@ _ziyu_atomic_bind_tree() {
             _lsabt_failed=1
             break
         }
-        if _ziyu_mount_observe file-bind _ziyu_mount_cmd -o bind "$_lsabt_src" "$_lsabt_dst"; then
+        if _ziyu_mount_observe file-bind-ro _ziyu_mount_cmd -o bind,ro "$_lsabt_src" "$_lsabt_dst" || \
+           _ziyu_mount_observe file-bind _ziyu_mount_cmd -o bind "$_lsabt_src" "$_lsabt_dst"; then
             printf '%s\n' "$_lsabt_dst" >> "$_lsme_mount_list" 2>/dev/null || {
                 _ziyu_mount_observe file-bind-journal-cleanup _ziyu_umount_cmd "$_lsabt_dst"
                 _lsabt_failed=1
@@ -627,7 +628,22 @@ ziyu_self_stale_assets_cleanup() {
         /data/adb/ziyu/self-mount|/data/adb/ziyu/self-mount/*|/data/adb/modules/*/.ziyu-state/*) ;;
         *) return 2 ;;
     esac
-    [ -d "$_lsasc_state" ] || return 0
+    [ -d "$_lsasc_state" ] || [ -e "$_lsasc_module/config/self-mount.conf" ] || \
+        [ -e "$_lsasc_module/config/self-mount-required.conf" ] || return 0
+    _lsasc_has_stale=0
+    for _lsasc_item in "$_lsasc_state/mounts.list" "$_lsasc_state/boot-id" \
+        "$_lsasc_state/lower" "$_lsasc_state/work" \
+        "$_lsasc_module/config/self-mount.conf" \
+        "$_lsasc_module/config/self-mount-required.conf"; do
+        if [ -e "$_lsasc_item" ] || [ -L "$_lsasc_item" ]; then
+            _lsasc_has_stale=1
+            break
+        fi
+    done
+    if [ "$_lsasc_has_stale" = 0 ]; then
+        rmdir "$_lsasc_state" 2>/dev/null || true
+        return 0
+    fi
     if _ziyu_self_state_mounts_remain payload; then
         _ziyu_self_log '外部后端已生效，但旧自挂载工作目录仍被挂载；保留账本等待下次启动'
         return 1
@@ -636,6 +652,7 @@ ziyu_self_stale_assets_cleanup() {
     rm -rf "$_lsasc_state/lower" "$_lsasc_state/work" 2>/dev/null || return 1
     rm -f "$_lsasc_module/config/self-mount.conf" \
         "$_lsasc_module/config/self-mount-required.conf" 2>/dev/null || return 1
+    rmdir "$_lsasc_state" 2>/dev/null || true
     _ziyu_self_log "已清理旧自挂载账本与工作目录：state=$_lsasc_state（外部后端生效）"
     return 0
 }

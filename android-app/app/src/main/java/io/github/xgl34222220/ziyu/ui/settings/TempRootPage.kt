@@ -17,7 +17,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import io.github.xgl34222220.ziyu.legacy.RootShell
+import io.github.xgl34222220.ziyu.RootShell
 import io.github.xgl34222220.ziyu.ui.design.ZiyuButton
 import io.github.xgl34222220.ziyu.ui.design.ZiyuOutlinedButton
 import io.github.xgl34222220.ziyu.ui.design.ZiyuText
@@ -27,7 +27,7 @@ import org.json.JSONObject
 
 /** 临时 Root 模式与软重启（KernelSU late-load / 软重启验证）。 */
 @Composable
-internal fun TemporaryRootCard() {
+internal fun TemporaryRootCard(onTemporaryRootChanged: (Boolean) -> Unit = {}) {
     var enabled by remember { mutableStateOf(false) }
     var loaded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -41,6 +41,7 @@ internal fun TemporaryRootCard() {
                 timeoutMs = 8_000L,
             )
             enabled = result.stdout.contains("enabled=true")
+            onTemporaryRootChanged(enabled)
             loaded = true
         }
     }
@@ -53,7 +54,10 @@ internal fun TemporaryRootCard() {
                 timeoutMs = 8_000L,
             )
             val accepted = result.code == 0 && result.stdout.contains("enabled=$value")
-            if (accepted) enabled = value
+            if (accepted) {
+                enabled = value
+                onTemporaryRootChanged(value)
+            }
             busy = false
             message = if (!accepted) "设置未保存，请重试。"
                 else if (value) "已开启临时 Root 模式。" else "已关闭临时 Root 模式。"
@@ -95,7 +99,7 @@ internal fun TemporaryRootCard() {
     SettingCard("临时 Root") {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ZiyuText(
-                "临时获取 Root 时开启；切换字体后可选普通重启或内核软重启。",
+                "临时获取 Root 时开启；应用字体后主页将显示内核软重启。",
                 style = MaterialTheme.typography.bodySmall,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -113,11 +117,11 @@ internal fun TemporaryRootCard() {
 
 /** 临时 Root：模式开关与内核软重启。 */
 @Composable
-internal fun TempRootPage() {
+internal fun TempRootPage(onTemporaryRootChanged: (Boolean) -> Unit = {}) {
     Column(
         Modifier.fillMaxWidth().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        TemporaryRootCard()
+        TemporaryRootCard(onTemporaryRootChanged)
     }
 }

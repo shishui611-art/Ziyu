@@ -12,8 +12,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -21,6 +23,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -106,6 +110,7 @@ private class PreviewTextView(context: Context) : TextView(context) {
 }
 
 private val previewMemoryCache = object : LruCache<String, PreviewMemoryEntry>(PREVIEW_MEMORY_MAX_ENTRIES) {}
+private val variableTypefaceCache = object : LruCache<String, Typeface>(24) {}
 private val previewLocks = ConcurrentHashMap<String, Mutex>()
 private val previewExportSemaphore = Semaphore(PREVIEW_EXPORT_CONCURRENCY)
 internal val fontAxisRepository = FontAxisRepository()
@@ -124,8 +129,10 @@ private fun previewMemoryPut(key: String, entry: PreviewMemoryEntry) = synchroni
 @Composable
 internal fun rememberWeightAxisInfo(font: FontItem?): WeightAxisInfo {
     val revision = font?.sourceRevision
-    val successfulEntries by fontAxisRepository.successes.collectAsState()
-    val cached = revision?.let(successfulEntries::get)
+    val cachedEntryFlow = remember(revision) {
+        fontAxisRepository.successes.map { if (revision == null) null else it[revision] }.distinctUntilChanged()
+    }
+    val cached = cachedEntryFlow.collectAsState(initial = revision?.let(fontAxisRepository::cached)).value
     val info by produceState(
         initialValue = cached ?: WeightAxisInfo(loading = font?.variable == true),
         key1 = revision,
@@ -291,22 +298,54 @@ internal fun NativeFontPreview(
     val variationSettings = remember(axisKey) {
         cleanAxes.takeIf { it.isNotEmpty() }?.let(::toAndroidVariationSettings).orEmpty()
     }
-    val variationResult = remember(previewFile?.absolutePath, variationSettings, font?.variable, preview.typeface) {
-        if (font?.variable != true || previewFile == null || variationSettings.isEmpty()) {
-            Result.success(preview.typeface)
-        } else {
+    val needsVariation = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+        font?.variable == true &&
+        previewFile != null &&
+        variationSettings.isNotBlank()
+    val variationCacheKey = if (needsVariation) {
+        "${previewFile!!.absolutePath}|${previewFile.lastModified()}|$variationSettings"
+    } else {
+        null
+    }
+    val cachedVariationFace = variationCacheKey?.let { key ->
+        synchronized(variableTypefaceCache) { variableTypefaceCache.get(key) }
+    }
+    var variableTypeface by remember(previewFile?.absolutePath) {
+        mutableStateOf<Typeface?>(cachedVariationFace ?: preview.typeface)
+    }
+    var variationError by remember(variationCacheKey, preview.typeface) {
+        mutableStateOf("")
+    }
+    LaunchedEffect(variationCacheKey, preview.typeface) {
+        if (!needsVariation || variationCacheKey == null) {
+            variableTypeface = preview.typeface
+            variationError = ""
+            return@LaunchedEffect
+        }
+        val hit = synchronized(variableTypefaceCache) { variableTypefaceCache.get(variationCacheKey) }
+        if (hit != null) {
+            variableTypeface = hit
+            variationError = ""
+            return@LaunchedEffect
+        }
+        val result = withContext(Dispatchers.IO) {
             runCatching {
-                Typeface.Builder(previewFile)
+                Typeface.Builder(previewFile!!)
                     .setFontVariationSettings(variationSettings)
                     .build()
             }
         }
+        result.onSuccess { built ->
+            synchronized(variableTypefaceCache) { variableTypefaceCache.put(variationCacheKey, built) }
+            variableTypeface = built
+            variationError = ""
+        }.onFailure { err ->
+            if (variableTypeface == null) variableTypeface = preview.typeface
+            variationError = err.message.orEmpty()
+        }
     }
-    val variationError = variationResult.exceptionOrNull()?.message.orEmpty()
-    val renderedTypeface = variationResult.fold(
-        onSuccess = { it },
-        onFailure = { preview.typeface },
-    ) ?: Typeface.DEFAULT
+    val renderedTypeface = (if (needsVariation) (cachedVariationFace ?: variableTypeface ?: preview.typeface) else preview.typeface)
+        ?: Typeface.DEFAULT
     val failure = preview.error.ifBlank { variationError }
     val failed = failure.isNotBlank()
     val ready = preview.typeface != null && !failed

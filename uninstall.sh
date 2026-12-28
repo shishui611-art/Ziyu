@@ -64,9 +64,45 @@ if type ziyu_private_unmount_module_view >/dev/null 2>&1; then
     }
 fi
 # Restore recorded component overrides before removing the runtime.
+_gms_restore_failed=0
 if [ -f "$MODDIR/common/google_font_fallback.sh" ]; then
-    sh "$MODDIR/common/google_font_fallback.sh" restore-owned --json || \
+    sh "$MODDIR/common/google_font_fallback.sh" restore-owned --json || {
+        _gms_restore_failed=1
         echo '字域：Google 字体兼容恢复未全部完成，恢复记录仍保留。' >&2
+    }
+fi
+# Magisk executes uninstall.sh in early post-fs-data before PackageManager is ready.
+# Defer GMS FontsProvider/UpdateSchedulerService recovery to a one-shot service.d script.
+_gms_has_journal=0
+for _gms_j in /data/adb/ziyu/google-font-fallback/user-*.json; do
+    [ -f "$_gms_j" ] && { _gms_has_journal=1; break; }
+done
+if [ "$_gms_has_journal" = 1 ] && \
+   { [ "$_gms_restore_failed" = 1 ] || [ "$(getprop sys.boot_completed 2>/dev/null)" != 1 ] || ! command -v pm >/dev/null 2>&1; }; then
+    mkdir -p /data/adb/service.d 2>/dev/null || true
+    cat > /data/adb/service.d/ziyu-gms-restore-once.sh <<'EOF_ZIYU_GMS_RESTORE'
+#!/system/bin/sh
+# One-shot GMS font component recovery scheduled by Ziyu uninstall.
+SELF="$0"
+_w=0
+while [ "$(getprop sys.boot_completed 2>/dev/null)" != 1 ] && [ "$_w" -lt 150 ]; do
+    sleep 2
+    _w=$((_w + 1))
+done
+[ "$(getprop sys.boot_completed 2>/dev/null)" = 1 ] || exit 0
+_store=/data/adb/ziyu/google-font-fallback
+for _jf in "$_store"/user-*.json; do
+    [ -f "$_jf" ] || continue
+    _u=${_jf##*/user-}
+    _u=${_u%.json}
+    case "$_u" in ''|*[!0-9]*) continue ;; esac
+    pm enable --user "$_u" com.google.android.gms/com.google.android.gms.fonts.provider.FontsProvider >/dev/null 2>&1 || true
+    pm enable --user "$_u" com.google.android.gms/com.google.android.gms.fonts.update.UpdateSchedulerService >/dev/null 2>&1 || true
+    rm -f "$_jf" "$_store/user-$_u.mounts" 2>/dev/null || true
+done
+rm -f "$SELF" 2>/dev/null || true
+EOF_ZIYU_GMS_RESTORE
+    chmod 0755 /data/adb/service.d/ziyu-gms-restore-once.sh 2>/dev/null || true
 fi
 # Undo the Ziyu VFS rule this module may have written into Hybrid Mount.
 # Only restore when the live config still carries our marker; otherwise the

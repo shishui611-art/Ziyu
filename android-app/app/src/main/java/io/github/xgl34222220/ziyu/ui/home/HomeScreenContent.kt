@@ -315,12 +315,26 @@ internal fun nextStepFor(state: HomeUiState, actions: HomeActions): HomeNextStep
     state.softRebootState == "cleanup-failed" -> HomeNextStep(
         "普通重启", Icons.Rounded.RestartAlt, { actions.restart("reboot") }, "字体未能在软重启时重新挂载，建议普通重启。",
     )
-    state.rebootRequired -> HomeNextStep(
-        if (state.temporaryRootMode || state.rootManager == "FinaSU") "选择重启方式" else "立即重启",
-        Icons.Rounded.RestartAlt, actions.reboot,
-        if (state.temporaryRootMode || state.rootManager == "FinaSU") "重启后应用字体并核验"
-        else "执行一次完整重启后应用全局字体并自动验证",
-    )
+    state.rebootRequired -> when {
+        state.temporaryRootMode -> HomeNextStep(
+            "内核软重启",
+            Icons.Rounded.RestartAlt,
+            { actions.restart("soft") },
+            "执行内核软重启后应用全局字体并自动验证",
+        )
+        state.rootManager == "FinaSU" -> HomeNextStep(
+            "选择重启方式",
+            Icons.Rounded.RestartAlt,
+            actions.reboot,
+            "重启后应用字体并核验",
+        )
+        else -> HomeNextStep(
+            "立即重启",
+            Icons.Rounded.RestartAlt,
+            actions.reboot,
+            "执行一次完整重启后应用全局字体并自动验证",
+        )
+    }
     state.error.isNotBlank() -> HomeNextStep("查看问题", Icons.Rounded.Warning, actions.openLogs, "打开任务中心查看错误原因与诊断信息")
     state.currentFont.contains("系统") -> HomeNextStep("打开字体库", Icons.Rounded.FontDownload, actions.openFontLibrary)
     else -> HomeNextStep("打开组合", Icons.Rounded.Layers, actions.openFontStudio)

@@ -74,7 +74,7 @@ for file in "$USER_FONTS_DIR"/*.ttf "$USER_FONTS_DIR"/*.otf "$USER_FONTS_DIR"/*.
 
     count=$((count + 1))
     [ "$count" -le 128 ] 2>/dev/null || { rm -rf "$dest" 2>/dev/null; _fae_fail "单个 Family 超过 128 个字体文件限制"; }
-    bytes="$(wc -c < "$file" 2>/dev/null | tr -d '[:space:]')"
+    bytes="$(stat -c '%s' "$file" 2>/dev/null || wc -c < "$file" 2>/dev/null | tr -d '[:space:]')"
     case "$bytes" in ''|*[!0-9]*) bytes=0 ;; esac
     [ "$bytes" -gt 0 ] 2>/dev/null || { rm -rf "$dest" 2>/dev/null; _fae_fail "字体文件为空或无法读取"; }
     total=$((total + bytes))

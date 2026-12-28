@@ -45,7 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.xgl34222220.ziyu.NativeLocalFontPreview
-import io.github.xgl34222220.ziyu.legacy.RootShell
+import io.github.xgl34222220.ziyu.RootShell
 import io.github.xgl34222220.ziyu.ui.appearance.UiStyle
 import io.github.xgl34222220.ziyu.ui.design.ZiyuAlertDialog
 import io.github.xgl34222220.ziyu.ui.design.ZiyuButton

@@ -116,7 +116,8 @@ def build(module: Path, stage: Path) -> dict:
                 cache[key] = (output, {**weight_report, **report})
             output, report = cache[key]
             prepared.append((output, destination))
-            reports.append({'slot': logical, 'metricsSource': 'stock',
+            reports.append({'slot': logical,
+                            'metricsSource': ('preserved' if os.environ.get('ZIYU_PRESERVE_LINE_METRICS') == '1' else 'stock'),
                             'referenceUpem': contract[0], 'hhea': list(contract[1:4]),
                             'typo': list(contract[4:7]), 'win': list(contract[7:9]), **report})
         for output, destination in prepared:

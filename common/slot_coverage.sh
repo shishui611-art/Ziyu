@@ -244,7 +244,7 @@ ziyu_slot_stats() {
         # 总数优先取实际已发布负载的文件数（= 元模块真正注入的槽位数），
         # 保证主页显示与实际挂载一致；未发布时才退回探测口径（含 lang）。
         _zss_payload=0
-        for _zss_pf in "$_zss_mod/system/fonts"/*.ttf "$_zss_mod/system/fonts"/*.otf; do
+        for _zss_pf in "$_zss_mod/system/fonts"/*.ttf "$_zss_mod/system/fonts"/*.otf "$_zss_mod/system/fonts"/*.ttc; do
             [ -f "$_zss_pf" ] && _zss_payload=$((_zss_payload + 1))
         done
         if [ "${_zss_payload:-0}" -gt 0 ]; then
@@ -401,9 +401,15 @@ ziyu_slot_coverage_expand() {
     done <<EOF
 $_zsce_plan
 EOF
-    if [ "$_zsce_added" -gt 0 ]; then
+    _zsce_font="${ZIYU_SLOT_TARGET_FONT:-$(head -n1 "$_zsce_mod/config/active_font.conf" 2>/dev/null | tr -d '\r\n')}"
+    _zsce_recorded_font=''
+    if [ -s "$_zsce_mod/config/slot-coverage.conf" ]; then
+        _zsce_recorded_font=$(sed -n 's/^font=//p' "$_zsce_mod/config/slot-coverage.conf" 2>/dev/null | head -n1 | tr -d '\r')
+    fi
+    if [ "$_zsce_added" -gt 0 ] || \
+       { [ -n "$_zsce_font" ] && [ "$_zsce_font" != default ] && [ "$_zsce_recorded_font" != "$_zsce_font" ]; }; then
         _zsce_total=0; _zsce_cjk=0; _zsce_digit=0; _zsce_latin=0
-        for _zsce_src2 in "$_zsce_stage_fonts"/*.ttf "$_zsce_stage_fonts"/*.otf; do
+        for _zsce_src2 in "$_zsce_stage_fonts"/*.ttf "$_zsce_stage_fonts"/*.otf "$_zsce_stage_fonts"/*.ttc; do
             [ -f "$_zsce_src2" ] || continue
             _zsce_slot2=${_zsce_src2##*/}
             _zsce_total=$((_zsce_total + 1))
@@ -415,17 +421,20 @@ EOF
         done
         _zsce_boot=''
         IFS= read -r _zsce_boot < /proc/sys/kernel/random/boot_id 2>/dev/null || _zsce_boot=''
+        _zsce_rom=$(ziyu_slot_rom "$_zsce_mod")
         mkdir -p "$_zsce_mod/config" "$_zsce_mod/logs" 2>/dev/null
         {
             printf 'schema=ziyu-slot-coverage-v1\n'
-            printf 'rom=%s\n' "$(ziyu_slot_rom "$_zsce_mod")"
+            printf 'rom=%s\n' "$_zsce_rom"
             printf 'total=%s\ncjk=%s\ndigit=%s\nlatin=%s\n' "$_zsce_total" "$_zsce_cjk" "$_zsce_digit" "$_zsce_latin"
             printf 'boot=%s\n' "$_zsce_boot"
-            printf 'font=%s\n' "$(head -n1 "$_zsce_mod/config/active_font.conf" 2>/dev/null | tr -d '\r\n')"
+            printf 'font=%s\n' "$_zsce_font"
         } > "$_zsce_mod/config/slot-coverage.conf" 2>/dev/null || true
-        printf '[SLOT-COVERAGE] rom=%s expanded=%s total=%s cjk=%s digit=%s latin=%s\n' \
-            "$(ziyu_slot_rom "$_zsce_mod")" "$_zsce_added" "$_zsce_total" "$_zsce_cjk" "$_zsce_digit" "$_zsce_latin" \
-            >> "$_zsce_mod/logs/slot-coverage.log" 2>/dev/null
+        if [ "$_zsce_added" -gt 0 ]; then
+            printf '[SLOT-COVERAGE] rom=%s expanded=%s total=%s cjk=%s digit=%s latin=%s\n' \
+                "$_zsce_rom" "$_zsce_added" "$_zsce_total" "$_zsce_cjk" "$_zsce_digit" "$_zsce_latin" \
+                >> "$_zsce_mod/logs/slot-coverage.log" 2>/dev/null
+        fi
     fi
     return 0
 }

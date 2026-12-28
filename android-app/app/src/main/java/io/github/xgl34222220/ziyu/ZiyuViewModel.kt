@@ -1,6 +1,10 @@
 package io.github.xgl34222220.ziyu
 
 import android.app.Application
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -618,6 +622,31 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
     var fontError by mutableStateOf("")
         private set
 
+    var failedFontApplications by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+
+    private val systemTypographyObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            typographyRequestKey = ""
+            if (!displayTypography.saving) {
+                refreshDisplayTypography()
+            }
+        }
+    }
+
+    init {
+        runCatching {
+            val resolver = getApplication<Application>().contentResolver
+            Settings.System.getUriFor("font_scale")?.let { resolver.registerContentObserver(it, false, systemTypographyObserver) }
+            Settings.Secure.getUriFor("font_weight_adjustment")?.let { resolver.registerContentObserver(it, false, systemTypographyObserver) }
+        }
+    }
+
+    override fun onCleared() {
+        runCatching { getApplication<Application>().contentResolver.unregisterContentObserver(systemTypographyObserver) }
+        super.onCleared()
+    }
+
     private var _searchQuery by mutableStateOf("")
     val searchQuery: String get() = _searchQuery
     private val fontFilterMemo = FontFilterMemo()
@@ -778,6 +807,20 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
             if (superseded()) return@launch
             snapshot = parsed
             rebootRequired = parsed.rebootRequired
+            if (parsed.taskType == "switch" && parsed.taskFont.isNotBlank() && parsed.taskFont != "default") {
+                if (parsed.taskState == "failed") {
+                    failedFontApplications = failedFontApplications + (
+                        parsed.taskFont to parsed.taskMessage.ifBlank { "应用失败" }
+                    )
+                } else if (parsed.taskState == "success") {
+                    failedFontApplications = failedFontApplications - parsed.taskFont
+                }
+            }
+            if (parsed.effectFailed && parsed.activeFont !in setOf("", "default")) {
+                failedFontApplications = failedFontApplications + (
+                    parsed.activeFont to parsed.effectFailureMessage.ifBlank { "应用失败" }
+                )
+            }
             // An incomplete state reply must not fan out into more Root reads
             // and font prewarming while the connection still needs recovery.
             if (parsed.error.isNotBlank()) return@launch
@@ -1389,7 +1432,11 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
         fontCompatibilityNotice = null
         restartAfterCompatibilityNotice = false
         operationBusy = true
+        if (fontId != "default") {
+            failedFontApplications = failedFontApplications - fontId
+        }
         operationMessage = if (fontId == "default") "正在准备恢复系统字体…" else "正在验证并应用字体…"
+        snapshot = snapshot.copy(taskType = "switch", taskFont = fontId, taskState = "queued", taskMessage = operationMessage, taskProgress = 0)
         updateFontTaskNotification("switch", "queued", operationMessage)
         viewModelScope.launch {
             try {
@@ -1427,7 +1474,10 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
                 throw cancelled
             } catch (error: Throwable) {
                 operationMessage = error.message ?: "字体应用失败"
-                snapshot = snapshot.copy(taskState = "failed", taskMessage = operationMessage)
+                snapshot = snapshot.copy(taskType = "switch", taskFont = fontId, taskState = "failed", taskMessage = operationMessage, taskProgress = 100)
+                if (fontId.isNotBlank() && fontId != "default") {
+                    failedFontApplications = failedFontApplications + (fontId to operationMessage)
+                }
                 updateFontTaskNotification("switch", "failed", operationMessage)
                 operationBusy = false
             }
@@ -1474,6 +1524,7 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
                                 .filter { it in batch }.toSet()
                         } else emptySet()
                         fonts = fonts.filterNot { it.id in confirmed }
+                        if (confirmed.isNotEmpty()) failedFontApplications = failedFontApplications - confirmed
                         deletedCount += confirmed.size
                         confirmed.forEach { failures.remove(it) }
                         if (result.code != 0 || root?.optString("status") != "ok") {
@@ -1487,6 +1538,7 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
                         if (deletedIds == null) {
                             // Older modules acknowledge only whole-batch success.
                             fonts = fonts.filterNot { it.id in batch }
+                            failedFontApplications = failedFontApplications - batch.toSet()
                             deletedCount += batch.size
                             batch.forEach { failures.remove(it) }
                         }
@@ -1551,13 +1603,20 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
         else -> "普通重启"
     }
 
+    fun setTemporaryRootModeCached(enabled: Boolean) {
+        if (snapshot.temporaryRootMode != enabled) {
+            snapshot = snapshot.copy(temporaryRootMode = enabled)
+        }
+    }
+
     fun rebootDevice() {
-        if (snapshot.rootManager == "FinaSU" ||
-            (snapshot.temporaryRootMode && snapshot.softRebootState != "cleanup-failed")
-        ) {
-            showRestartOptions()
-        } else {
-            chooseRestart("reboot")
+        when {
+            snapshot.temporaryRootMode && snapshot.softRebootState != "cleanup-failed" ->
+                chooseRestart("soft")
+            snapshot.rootManager == "FinaSU" ->
+                showRestartOptions()
+            else ->
+                chooseRestart("reboot")
         }
     }
 
@@ -1849,6 +1908,7 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
                 rebootRequired = nextRebootRequired,
             )
             updateFontTaskNotification("switch", "success", operationMessage, 100)
+            failedFontApplications = failedFontApplications - applied - fontId
             persistFontIndex(currentFont = applied)
             refreshActionStatus()
             // The task receipt describes preparation. Read the current mount
@@ -1865,7 +1925,10 @@ internal class ZiyuViewModel(application: Application) : AndroidViewModel(applic
             fontCompatibilityNotice = null
             restartAfterCompatibilityNotice = false
             operationMessage = error.message ?: "字体应用失败"
-            snapshot = snapshot.copy(taskState = "failed", taskMessage = operationMessage, taskProgress = 100)
+            snapshot = snapshot.copy(taskType = "switch", taskFont = fontId, taskState = "failed", taskMessage = operationMessage, taskProgress = 100)
+            if (fontId.isNotBlank() && fontId != "default") {
+                failedFontApplications = failedFontApplications + (fontId to operationMessage)
+            }
             updateFontTaskNotification("switch", "failed", operationMessage)
         } finally {
             operationBusy = false

@@ -77,7 +77,7 @@ def _save(path: Path, data: dict) -> bool:
 
 def original_links(module: Path, inventory: dict, unresolved: set[str]) -> tuple[dict[str, str], dict]:
     summary = {'source': 'unavailable', 'rootsRead': 0, 'linksRecovered': 0}
-    if inventory.get('state') != 'ready' or inventory.get('romKind') != 'coloros':
+    if inventory.get('state') != 'ready' or inventory.get('romKind') not in {'coloros', 'originos'}:
         return {}, summary
     # Only existing, exact visible font paths request metadata. This never expands
     # the payload, marks missing mounts successful, or accepts matching basenames.
@@ -114,10 +114,15 @@ def original_links(module: Path, inventory: dict, unresolved: set[str]) -> tuple
             for logical in missing:
                 try:
                     # Read the parent partition, not /system/fonts' active overlay.
-                    parent = reader.pick(Path(logical).parent)
+                    target_parent = Path(logical).parent
+                    target_name = Path(logical).name
+                    try:
+                        parent = reader.pick(target_parent, target_subdir=target_name, metadata_only=True)
+                    except TypeError:
+                        parent = reader.pick(target_parent)
                     if parent is None:
                         raise OSError('independent read-only partition unavailable')
-                    directory = parent / Path(logical).name
+                    directory = parent / target_name
                     if (directory.is_symlink() or not directory.is_dir()
                             or not directory.resolve().is_relative_to(parent.resolve())):
                         raise OSError('original font directory unavailable')

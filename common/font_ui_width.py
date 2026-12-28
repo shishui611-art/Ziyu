@@ -101,10 +101,15 @@ class UiWidthFit:
             from stock_readonly_view import StockReadonlyView
             if self.view is None:
                 self.view = StockReadonlyView()
-            root = self.view.pick(Path(logical).parent)
+            target_parent = Path(logical).parent
+            target_name = Path(logical).name
+            try:
+                root = self.view.pick(target_parent, wanted_names={target_name})
+            except TypeError:
+                root = self.view.pick(target_parent)
             if root is None:
                 raise ValueError('缺少可信原厂数字字宽，保留当前比例')
-            source = root / Path(logical).name
+            source = root / target_name
         before = file_identity(source.stat())
         if source.is_symlink():
             raise ValueError('原厂数字字体链接需先补齐可信快照')

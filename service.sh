@@ -213,8 +213,14 @@ fi
             if [ -f "$MODDIR/common/font_boot_state.sh" ]; then
                 ZIYU_BOOT_RECONCILE_CACHED_ONLY=1 MODDIR="$MODDIR" MODULE_DIR="$MODDIR" \
                     sh "$MODDIR/common/font_boot_state.sh" reconcile >/dev/null 2>&1 || true
-            elif [ ! -s "$MODDIR/config/font-payload-next.conf" ]; then
+            elif [ ! -s "$MODDIR/config/font_payload_next.conf" ]; then
                 rm -f "$MODDIR/config/text_reboot_required.conf" 2>/dev/null || true
+            fi
+            if [ -f "$MODDIR/common/boot_ota_guard.sh" ]; then
+                MODDIR="$MODDIR" MODULE_DIR="$MODDIR" \
+                    sh "$MODDIR/common/boot_ota_guard.sh" apply-verified "$MODDIR" >/dev/null 2>&1 || true
+                MODDIR="$MODDIR" MODULE_DIR="$MODDIR" \
+                    sh "$MODDIR/common/boot_ota_guard.sh" retire-ota-disable "$MODDIR" >/dev/null 2>&1 || true
             fi
             # Keep the previous actual payload for explicit undo across reboots.
             rm -rf "$MODDIR"/.ziyu-payload-stage.* 2>/dev/null || true
@@ -239,6 +245,21 @@ fi
                 "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" "$_active" "${_mount_state:-unknown}" >> "$LOG" 2>/dev/null
             ;;
     esac
+
+    # 轻量开机救砖哨兵：确认完整开机后清除哨兵、清零失败计数并写入心跳。
+    if [ -e "$MODDIR/config/.booting-sentinel" ] || [ -s "$MODDIR/config/tools/boot-rescue.conf" ]; then
+        _br_done_boot=''
+        IFS= read -r _br_done_boot < /proc/sys/kernel/random/boot_id 2>/dev/null || _br_done_boot=''
+        rm -f "$MODDIR/config/.booting-sentinel" "$MODDIR/config/boot-rescue-count.conf" 2>/dev/null || true
+        if [ -n "$_br_done_boot" ]; then
+            printf 'boot=%s finish time=%s\n' "$_br_done_boot" "$(date +%s 2>/dev/null || echo 0)" \
+                >> "$MODDIR/logs/boot-rescue-events.log" 2>/dev/null || true
+            if [ -f "$MODDIR/logs/boot-rescue-events.log" ]; then
+                tail -n 30 "$MODDIR/logs/boot-rescue-events.log" > "$MODDIR/logs/boot-rescue-events.log.tmp.$$" 2>/dev/null && \
+                    mv -f "$MODDIR/logs/boot-rescue-events.log.tmp.$$" "$MODDIR/logs/boot-rescue-events.log" 2>/dev/null || true
+            fi
+        fi
+    fi
 
     if [ -f "$MODDIR/config/app_install_pending" ] && [ -f "$MODDIR/common/app_installer.sh" ]; then
         MODDIR="$MODDIR" sh "$MODDIR/common/app_installer.sh" service-retry >> "$LOG" 2>&1 || true

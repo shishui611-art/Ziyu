@@ -45,7 +45,7 @@ font_validate() {
         return 1
     fi
 
-    FONT_CHECK_SIZE=$(wc -c < "$_file" 2>/dev/null | tr -d '[:space:]')
+    FONT_CHECK_SIZE=$(stat -c '%s' "$_file" 2>/dev/null || wc -c < "$_file" 2>/dev/null | tr -d '[:space:]')
     case "$FONT_CHECK_SIZE" in ''|*[!0-9]*) FONT_CHECK_SIZE=0 ;; esac
     # SFNT has a 12-byte header; compact numeric fonts may be under 1 KiB.
     if [ "$FONT_CHECK_SIZE" -lt 12 ]; then

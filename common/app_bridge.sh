@@ -253,6 +253,98 @@ if [ "${1:-}" = rom_check ]; then
     shift
     exec sh "$MODDIR/common/app_rom_monitor.sh" "${1:-check}"
 fi
+# 保留字体原始行距：默认关闭（按系统原厂行高对齐减少裁切）。
+if [ "${1:-}" = preserve_line_metrics ]; then
+    _plm_conf="$MODDIR/config/tools/preserve-line-metrics.conf"
+    _plm_value=0
+    [ -f "$_plm_conf" ] && [ ! -L "$_plm_conf" ] && _plm_value=$(sed -n 's/^enabled=//p' "$_plm_conf" 2>/dev/null | head -n1 | tr -d ' \r')
+    case "${2:-get}" in
+        set)
+            case "${3:-}" in on|1|true) _plm_value=1 ;; *) _plm_value=0 ;; esac
+            mkdir -p "$MODDIR/config/tools" 2>/dev/null || exit 1
+            printf 'enabled=%s\n' "$_plm_value" > "$_plm_conf.tmp.$$" &&
+                mv -f "$_plm_conf.tmp.$$" "$_plm_conf" || exit 1
+            ;;
+    esac
+    printf 'enabled=%s\n' "${_plm_value:-0}"
+    exit 0
+fi
+# 极轻量可选开机救砖保护：默认关闭（零开机耗时）。
+if [ "${1:-}" = boot_rescue ]; then
+    _br_conf="$MODDIR/config/tools/boot-rescue.conf"
+    _br_value=0
+    [ -f "$_br_conf" ] && [ ! -L "$_br_conf" ] && _br_value=$(sed -n 's/^enabled=//p' "$_br_conf" 2>/dev/null | head -n1 | tr -d ' \r')
+    case "${2:-get}" in
+        set)
+            case "${3:-}" in on|1|true) _br_value=1 ;; *) _br_value=0 ;; esac
+            mkdir -p "$MODDIR/config/tools" 2>/dev/null || exit 1
+            printf 'enabled=%s\n' "$_br_value" > "$_br_conf.tmp.$$" &&
+                mv -f "$_br_conf.tmp.$$" "$_br_conf" || exit 1
+            if [ "$_br_value" = 0 ]; then
+                rm -f "$MODDIR/config/.booting-sentinel" "$MODDIR/config/boot-rescue-count.conf" 2>/dev/null || true
+            fi
+            ;;
+        clear_notice)
+            rm -f "$MODDIR/config/boot-rescue-rescued.conf" 2>/dev/null || true
+            ;;
+    esac
+    _br_rescued=0
+    _br_action=''
+    _br_font=''
+    if [ -f "$MODDIR/config/boot-rescue-rescued.conf" ] && [ ! -L "$MODDIR/config/boot-rescue-rescued.conf" ]; then
+        _br_rescued=1
+        _br_action=$(sed -n 's/^action=//p' "$MODDIR/config/boot-rescue-rescued.conf" 2>/dev/null | head -n1 | tr -d '\r')
+        _br_font=$(sed -n 's/^font=//p' "$MODDIR/config/boot-rescue-rescued.conf" 2>/dev/null | head -n1 | tr -d '\r')
+    fi
+    _br_count=0
+    [ -f "$MODDIR/config/boot-rescue-count.conf" ] && _br_count=$(sed -n '1p' "$MODDIR/config/boot-rescue-count.conf" 2>/dev/null | tr -d ' \r')
+    case "$_br_count" in ''|*[!0-9]*) _br_count=0 ;; esac
+    _br_last=''
+    [ -f "$MODDIR/config/boot-rescue-last-good.conf" ] && _br_last=$(sed -n '1p' "$MODDIR/config/boot-rescue-last-good.conf" 2>/dev/null | tr -d '\r')
+    printf 'enabled=%s\nrescued=%s\nrescueAction=%s\nrescueFont=%s\nrescueCount=%s\nlastGood=%s\n' \
+        "${_br_value:-0}" "$_br_rescued" "$_br_action" "$_br_font" "$_br_count" "$_br_last"
+    exit 0
+fi
+# 离线字体加工工具箱（体检/对比/冒号居中/视觉微调/瘦身/拆分/标点/上色）。
+if [ "${1:-}" = toolbox ]; then
+    shift
+    [ -f "$MODDIR/common/font_toolbox.sh" ] || { printf '{"status":"error","message":"字体工具箱组件不可用"}\n'; exit 1; }
+    exec sh "$MODDIR/common/font_toolbox.sh" "$@"
+fi
+# 读取/清理目标应用内 LSPosed 字体扫描结果（目标应用私有 cache 目录，限制 64 KB）。
+if [ "${1:-}" = app_font_scan ]; then
+    [ "$(id -u 2>/dev/null)" = 0 ] || { printf '{"status":"error","message":"需要 Root 权限"}\n'; exit 1; }
+    _afs_action="${2:-read}"
+    _afs_pkg="${3:-}"
+    printf '%s\n' "$_afs_pkg" | grep -Eq '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$' || {
+        printf '{"status":"error","message":"应用包名无效"}\n'; exit 2;
+    }
+    _afs_file="/data/data/$_afs_pkg/cache/ziyu_font_scan.json"
+    case "$_afs_action" in
+        read)
+            if [ ! -f "$_afs_file" ] || [ -L "$_afs_file" ]; then
+                printf '{"status":"ok","data":{"package":"%s","items":[]}}\n' "$_afs_pkg"
+                exit 0
+            fi
+            _afs_sz=$(stat -c '%s' "$_afs_file" 2>/dev/null || wc -c < "$_afs_file" 2>/dev/null | tr -d ' ')
+            case "$_afs_sz" in ''|*[!0-9]*) _afs_sz=0 ;; esac
+            if [ "$_afs_sz" -gt 65536 ]; then
+                printf '{"status":"error","message":"扫描记录文件过大"}\n'; exit 1
+            fi
+            printf '{"status":"ok","data":'
+            cat "$_afs_file"
+            printf '}\n'
+            exit 0
+            ;;
+        clear)
+            [ ! -L "$_afs_file" ] && rm -f "$_afs_file" 2>/dev/null || true
+            printf '{"status":"ok","data":{"package":"%s","cleared":true}}\n' "$_afs_pkg"
+            exit 0
+            ;;
+        *)
+            printf '{"status":"error","message":"未知扫描操作"}\n'; exit 2 ;;
+    esac
+fi
 if [ "${1:-}" = boot_safety ]; then
     [ "$#" -eq 2 ] || { printf 'status=error\nreason=invalid-arguments\n'; exit 2; }
     case "$2" in status|recover|rescan) ;; *) printf 'status=error\nreason=invalid-action\n'; exit 2 ;; esac
@@ -432,7 +524,7 @@ preview_source_json() {
     _family="$1"
     _src="$(find_preview_source "$_family" "${2:-400}")"
     [ -f "$_src" ] || { printf '{"status":"error","message":"找不到预览字体"}\n'; return 1; }
-    _bytes="$(wc -c < "$_src" 2>/dev/null | tr -d '[:space:]')"
+    _bytes="$(stat -c '%s' "$_src" 2>/dev/null || wc -c < "$_src" 2>/dev/null | tr -d '[:space:]')"
     case "$_bytes" in ''|*[!0-9]*) _bytes=0 ;; esac
     _sha="$(font_file_sha256 "$_src")"
     printf '{"status":"ok","data":{"family":"%s","file":"%s","bytes":%s,"sha256":"%s"}}\n' \
@@ -452,21 +544,32 @@ preview_export() {
     [ -f "$_src" ] || { printf '{"status":"error","message":"找不到预览字体"}\n'; return 1; }
     mkdir -p "${_dest%/*}" 2>/dev/null || true
     _repaired=false
+    _sha=''
     case "$_src" in
         *.ttf|*.TTF|*.otf|*.OTF)
             if [ -x "$PYBIN" ] && [ -f "$MODDIR/common/font_color_compat.py" ]; then
-                PYTHONHOME="$PYROOT" \
-                PYTHONPATH="$MODDIR/common:$PYROOT/lib/python3.14:$PYROOT/lib/python3.14/site-packages" \
-                LD_LIBRARY_PATH="$PYROOT/lib:$PYROOT/lib/python3.14/lib-dynload${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-                    "$PYBIN" "$MODDIR/common/font_color_compat.py" repair-preview "$_src" "$_dest" >/dev/null 2>&1 && _repaired=true
+                _repair_out=$(PYTHONHOME="$PYROOT" \
+                    PYTHONPATH="$MODDIR/common:$PYROOT/lib/python3.14:$PYROOT/lib/python3.14/site-packages" \
+                    LD_LIBRARY_PATH="$PYROOT/lib:$PYROOT/lib/python3.14/lib-dynload${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+                    "$PYBIN" "$MODDIR/common/font_color_compat.py" repair-preview \
+                    --cache "$MODDIR/config/preview-compat-cache" "$_src" "$_dest" 2>/dev/null) && _repaired=true
             fi
             ;;
     esac
-    if [ "$_repaired" != true ]; then
+    if [ "$_repaired" = true ]; then
+        case "$_repair_out" in
+            *'"sha256":"'*)
+                _sha=${_repair_out#*'"sha256":"'}
+                _sha=${_sha%%'"'*}
+                ;;
+        esac
+        case "$_sha" in ''|*[!0-9a-fA-F]*) _sha='' ;; esac
+        [ "${#_sha}" -eq 64 ] || _sha=''
+    else
         cp -f "$_src" "$_dest" 2>/dev/null || { printf '{"status":"error","message":"无法导出预览字体"}\n'; return 1; }
     fi
     chmod 0644 "$_dest" 2>/dev/null || true
-    _sha="$(font_file_sha256 "$_dest")"
+    [ -n "$_sha" ] || _sha="$(font_file_sha256 "$_dest")"
     printf '{"status":"ok","data":{"path":"%s","source":"%s","sha256":"%s"}}\n' \
         "$(json_escape "$_dest")" "$(json_escape "$(basename "$_src")")" "$(json_escape "$_sha")"
 }
