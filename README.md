@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/shishui611-art/Ziyu/releases/latest">
-    <img src="https://img.shields.io/badge/version-v1.7.7-2563eb?style=flat-square&logo=github" alt="Version" />
+    <img src="https://img.shields.io/badge/version-v1.7.10-2563eb?style=flat-square&logo=github" alt="Version" />
   </a>
   <a href="https://github.com/shishui611-art/Ziyu/actions/workflows/build.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/shishui611-art/Ziyu/build.yml?style=flat-square&label=CI" alt="CI" />

@@ -453,6 +453,7 @@ build_composite_file() {
         }
         composite_hash_file "$_cached" >"$_receipt" || return 1
         printf '{"status":"ok","fastPath":"same-source"}\n' >"$_report" 2>/dev/null || true
+        echo '[MIX_COMPOSITE] fast_path=same-source'
         write_progress cache '三项字体来源相同，已跳过重复合成' 100
     else
         _tmp="$_cache/.${_key}.$$.tmp.otf"; _tmp_report="$_cache/.${_key}.$$.tmp.json"; _tmp_error="$_cache/.${_key}.$$.tmp.err"
@@ -472,6 +473,7 @@ build_composite_file() {
             _run_rc=$?
         fi
         [ ! -s "$_tmp_error" ] || cat "$_tmp_error" >> "$LOG_FILE" 2>/dev/null || true
+        echo "[MIX_COMPOSITE] rc=$_run_rc"
         if [ "$_run_rc" -ne 0 ]; then
             _detail=$(extract_composite_error "$_tmp_error" "$_run_rc")
             rm -f "$_tmp" "$_tmp_report" "$_tmp_error" 2>/dev/null || true
@@ -653,6 +655,7 @@ case "${1:-status}" in
                 _message='完整复合字体已准备，完整重启后生效'
                 [ "$COMPOSITE_CACHE_HIT" = true ] && _message='已使用验证缓存准备字体组合，完整重启后生效'
                 write_task "$_task" success "$_message" "$_cjk" "$_latin" "$_digit" "$_started" "$_finished"
+                echo "[$(date '+%Y-%m-%d %H:%M:%S')] mix done: task=$_task state=success"
                 if [ "${ZIYU_MIX_PREPARE_ONLY:-false}" = true ]; then
                     _message='完整复合字体已生成，正在保存字体库'
                     write_task "$_task" success "$_message" "$_cjk" "$_latin" "$_digit" "$_started" "$_finished"
@@ -664,6 +667,7 @@ case "${1:-status}" in
                 _failure="${LAST_MIX_ERROR:-}"
                 [ -n "$_failure" ] || _failure=$(tail -n1 "$CONFIG_DIR/mix_last_error.txt" 2>/dev/null | tr -d '\r')
                 [ -n "$_failure" ] || _failure="字体组合失败（阶段代码 $_rc）"
+                echo "[$(date '+%Y-%m-%d %H:%M:%S')] mix done: task=$_task state=failed rc=$_rc"
                 write_task "$_task" failed "$_failure" "$_cjk" "$_latin" "$_digit" "$_started" "$_finished"
             fi
             rm -f "$CONFIG_DIR/mix_worker.pid" 2>/dev/null || true

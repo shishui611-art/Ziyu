@@ -57,6 +57,7 @@ import io.github.xgl34222220.ziyu.ui.theme.LocalUiStyle
 import io.github.xgl34222220.ziyu.ui.theme.LocalZiyuPaletteTokens
 import io.github.xgl34222220.ziyu.ui.theme.LocalZiyuThemeTokens
 import io.github.xgl34222220.ziyu.ui.theme.ZiyuCard as Card
+import io.github.xgl34222220.ziyu.ui.theme.ZiyuSegmentedTabs
 import io.github.xgl34222220.ziyu.ui.theme.ZiyuShapeTokens
 import io.github.xgl34222220.ziyu.ui.appearance.UiStyle
 import kotlinx.coroutines.CancellationException
@@ -69,7 +70,7 @@ import java.text.Collator
 
 private const val APP_COVERAGE_BRIDGE = "/data/adb/modules/ziyu/common/app_bridge.sh"
 private val APP_PACKAGE_PATTERN = Regex("^[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+$")
-private data class AppChoice(val packageName: String, val label: String)
+internal data class AppChoice(val packageName: String, val label: String)
 
 // Discover selectable launcher apps independently of Root and running processes.
 private suspend fun loadAppChoices(manager: PackageManager): List<AppChoice> = withContext(Dispatchers.IO) {
@@ -125,17 +126,24 @@ internal fun UncoveredAppsPage() {
     val tokens = LocalZiyuPaletteTokens.current
     val scope = rememberCoroutineScope()
     var apps by remember { mutableStateOf(emptyList<AppChoice>()) }
+    var systemApps by remember { mutableStateOf(emptyList<SystemLspAppPreset>()) }
     var selectedPackage by rememberSaveable { mutableStateOf("") }
     var result by remember { mutableStateOf<AppCoverageResult?>(null) }
     var scanResult by remember { mutableStateOf<CoverageScanResult?>(null) }
     var error by remember { mutableStateOf("") }
+    var restartMessage by remember { mutableStateOf("") }
     var loadingApps by remember { mutableStateOf(false) }
     var locating by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
+    var restarting by remember { mutableStateOf(false) }
     var showPicker by remember { mutableStateOf(false) }
     var showBatch by rememberSaveable { mutableStateOf(false) }
-    val busy = locating || scanning
-    fun appName(name: String): String = apps.firstOrNull { it.packageName == name }?.label ?: name
+    var confirmSystemUiRestart by remember { mutableStateOf(false) }
+    val busy = locating || scanning || restarting
+    fun appName(name: String): String =
+        systemApps.firstOrNull { it.packageName == name }?.label
+            ?: apps.firstOrNull { it.packageName == name }?.label
+            ?: name
 
     suspend fun request(action: String, packageName: String = ""): JSONObject {
         val args = if (action == "locate") " ${RootShell.quote(packageName)}" else ""
@@ -156,6 +164,7 @@ internal fun UncoveredAppsPage() {
             error = ""
             try {
                 apps = loadAppChoices(context.packageManager)
+                systemApps = loadInstalledSystemLspApps(context.packageManager)
                 // Closing an app must not remove the user's selection.
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -169,11 +178,23 @@ internal fun UncoveredAppsPage() {
         if (busy || !APP_PACKAGE_PATTERN.matches(selectedPackage)) return
         val target = selectedPackage
         scope.launch {
-            locating = true; error = ""; scanResult = null; result = null
+            locating = true; error = ""; restartMessage = ""; scanResult = null; result = null
             try { result = parseCoverageResult(request("locate", target)) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { error = failure.message.orEmpty().ifBlank { "检查失败，请重试" } }
             finally { locating = false }
+        }
+    }
+
+    fun restartSelected() {
+        if (busy || !APP_PACKAGE_PATTERN.matches(selectedPackage)) return
+        val target = selectedPackage
+        scope.launch {
+            restarting = true; error = ""; restartMessage = ""
+            val res = restartAppPackage(target)
+            restarting = false
+            res.onSuccess { restartMessage = it }
+                .onFailure { error = it.message.orEmpty().ifBlank { "重启应用失败" } }
         }
     }
 
@@ -219,12 +240,39 @@ internal fun UncoveredAppsPage() {
                             error = failure.message.orEmpty().ifBlank { "无法打开应用，请手动打开后检查" }
                         }
                     }, enabled = selectedPackage.isNotBlank() && !busy) { Text("打开应用") }
+                    OutlinedButton(
+                        onClick = {
+                            if (selectedPackage == SYSTEMUI_PACKAGE) confirmSystemUiRestart = true
+                            else restartSelected()
+                        },
+                        enabled = APP_PACKAGE_PATTERN.matches(selectedPackage) && !busy,
+                    ) {
+                        if (restarting) { CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp); Spacer(Modifier.width(7.dp)) }
+                        Text(if (restarting) "重启中…" else if (selectedPackage == SYSTEMUI_PACKAGE) "重启系统界面" else "重启应用")
+                    }
                     Button(onClick = ::locateSelected, enabled = APP_PACKAGE_PATTERN.matches(selectedPackage) && !busy) {
                         if (locating) { CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp); Spacer(Modifier.width(7.dp)) }
                         Text(if (locating) "检查中…" else "检查字体")
                     }
                 }
+                if (restartMessage.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(restartMessage, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                }
             }
+        }
+        item {
+            SystemLspAdaptCard(
+                installedSystemApps = systemApps,
+                selectedPackage = selectedPackage,
+                onSelectPackage = { pkg ->
+                    selectedPackage = pkg
+                    result = null
+                    scanResult = null
+                    error = ""
+                    restartMessage = ""
+                },
+            )
         }
         if (selectedPackage.isNotBlank() && APP_PACKAGE_PATTERN.matches(selectedPackage)) item {
             AppFontRuleEditorCard(selectedPackage)
@@ -264,21 +312,66 @@ internal fun UncoveredAppsPage() {
             }) { Text("使用说明") }
         }
     }
-    if (showPicker) AppChoiceSheet(apps, selectedPackage, loadingApps,
-        onRefresh = ::refreshApps, onDismiss = { showPicker = false },
-        onChoose = { selectedPackage = it; result = null; scanResult = null; error = ""; showPicker = false })
+    if (showPicker) AppChoiceSheet(
+        apps = apps,
+        systemApps = systemApps,
+        selected = selectedPackage,
+        loading = loadingApps,
+        onRefresh = ::refreshApps,
+        onDismiss = { showPicker = false },
+        onChoose = {
+            selectedPackage = it; result = null; scanResult = null; error = ""; restartMessage = ""; showPicker = false
+        },
+    )
+    if (confirmSystemUiRestart) {
+        SystemUiRestartConfirmDialog(
+            onDismiss = { confirmSystemUiRestart = false },
+            onConfirm = {
+                confirmSystemUiRestart = false
+                restartSelected()
+            },
+        )
+    }
 }
 
 @Composable
-private fun AppChoiceSheet(apps: List<AppChoice>, selected: String, loading: Boolean,
-    onRefresh: () -> Unit, onDismiss: () -> Unit, onChoose: (String) -> Unit) {
+private fun AppChoiceSheet(
+    apps: List<AppChoice>,
+    systemApps: List<SystemLspAppPreset>,
+    selected: String,
+    loading: Boolean,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit,
+    onChoose: (String) -> Unit,
+) {
+    val context = LocalContext.current
     val tokens = LocalZiyuPaletteTokens.current
+    val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
+    var tabIndex by rememberSaveable { mutableStateOf(0) }
     var manual by rememberSaveable { mutableStateOf(false) }
     var packageName by rememberSaveable { mutableStateOf("") }
-    val filtered = remember(apps, query) {
+    var allSystemApps by remember { mutableStateOf<List<AppChoice>>(emptyList()) }
+    var loadingAllSystem by remember { mutableStateOf(false) }
+    var allSystemLoaded by remember { mutableStateOf(false) }
+    var allSystemError by remember { mutableStateOf("") }
+    val filteredApps = remember(apps, query) {
         val text = query.trim()
         apps.filter { text.isBlank() || it.label.contains(text, true) || it.packageName.contains(text, true) }
+    }
+    val filteredSystem = remember(systemApps, query) {
+        val text = query.trim()
+        systemApps.filter {
+            text.isBlank() || it.label.contains(text, true) || it.packageName.contains(text, true) || it.summary.contains(text, true)
+        }
+    }
+    val presetPkgSet = remember(systemApps) { systemApps.mapTo(HashSet()) { it.packageName } }
+    val filteredExtraSystem = remember(allSystemApps, presetPkgSet, query) {
+        val text = query.trim()
+        allSystemApps.filter {
+            it.packageName !in presetPkgSet &&
+                (text.isBlank() || it.label.contains(text, true) || it.packageName.contains(text, true))
+        }
     }
     ModalBottomSheet(onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -290,22 +383,88 @@ private fun AppChoiceSheet(apps: List<AppChoice>, selected: String, loading: Boo
             item {
                 Text("选择应用", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(10.dp))
+                ZiyuSegmentedTabs(
+                    labels = listOf("普通应用", "系统应用"),
+                    selectedIndex = tabIndex,
+                    onSelected = { tabIndex = it },
+                )
+                Spacer(Modifier.height(10.dp))
                 OutlinedTextField(value = query, onValueChange = { query = it.take(120) }, modifier = Modifier.fillMaxWidth(),
                     singleLine = true, placeholder = { Text("搜索应用") },
                     leadingIcon = { ZiyuSearchIconSlot { Icon(Icons.Rounded.Search, null) } })
             }
             if (loading) item { CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp) }
-            if (!loading && filtered.isEmpty()) item {
-                Text(if (query.isBlank()) "没有读到应用，可刷新或按包名选择。" else "没有找到应用", color = tokens.textSecondary)
-            }
-            items(filtered, key = { it.packageName }) { app ->
-                Surface(modifier = Modifier.fillMaxWidth(), shape = ZiyuShapeTokens.Medium,
-                    color = if (app.packageName == selected) MaterialTheme.colorScheme.primaryContainer else tokens.cardBackground,
-                    border = io.github.xgl34222220.ziyu.ui.theme.ZiyuCardDefaults.border(),
-                    onClick = { onChoose(app.packageName) }) {
-                    Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                        Text(app.label, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(app.packageName, color = tokens.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (tabIndex == 0) {
+                if (!loading && filteredApps.isEmpty()) item {
+                    Text(if (query.isBlank()) "没有读到应用，可刷新或按包名选择。" else "没有找到应用", color = tokens.textSecondary)
+                }
+                items(filteredApps, key = { it.packageName }) { app ->
+                    Surface(modifier = Modifier.fillMaxWidth(), shape = ZiyuShapeTokens.Medium,
+                        color = if (app.packageName == selected) MaterialTheme.colorScheme.primaryContainer else tokens.cardBackground,
+                        border = io.github.xgl34222220.ziyu.ui.theme.ZiyuCardDefaults.border(),
+                        onClick = { onChoose(app.packageName) }) {
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                            Text(app.label, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(app.packageName, color = tokens.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            } else {
+                if (!loading && filteredSystem.isEmpty() && !allSystemLoaded) item {
+                    Text(if (query.isBlank()) "未检测到预设系统应用，可加载全部系统应用或按包名选择。" else "预设中没有找到，可加载全部系统应用。", color = tokens.textSecondary)
+                }
+                items(filteredSystem, key = { "sys:${it.packageName}" }) { app ->
+                    Surface(modifier = Modifier.fillMaxWidth(), shape = ZiyuShapeTokens.Medium,
+                        color = if (app.packageName == selected) MaterialTheme.colorScheme.primaryContainer else tokens.cardBackground,
+                        border = io.github.xgl34222220.ziyu.ui.theme.ZiyuCardDefaults.border(),
+                        onClick = { onChoose(app.packageName) }) {
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                            Text(app.label, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(app.summary, color = tokens.textSecondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(app.packageName, color = tokens.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                item {
+                    if (!allSystemLoaded) {
+                        TextButton(
+                            onClick = {
+                                if (loadingAllSystem) return@TextButton
+                                loadingAllSystem = true
+                                allSystemError = ""
+                                scope.launch {
+                                    val res = loadAllSystemPackagesViaRoot(context.packageManager)
+                                    loadingAllSystem = false
+                                    res.onSuccess {
+                                        allSystemApps = it
+                                        allSystemLoaded = true
+                                    }.onFailure {
+                                        allSystemError = it.message.orEmpty().ifBlank { "读取全部系统应用失败" }
+                                    }
+                                }
+                            },
+                            enabled = !loadingAllSystem,
+                        ) {
+                            Text(if (loadingAllSystem) "正在读取全部系统应用…" else "加载全部系统应用")
+                        }
+                    } else {
+                        Text("全部系统应用（${filteredExtraSystem.size}）", color = tokens.textSecondary, fontSize = 12.sp)
+                    }
+                    if (allSystemError.isNotBlank()) {
+                        Text(allSystemError, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    }
+                }
+                if (allSystemLoaded) {
+                    items(filteredExtraSystem, key = { "sysall:${it.packageName}" }) { app ->
+                        Surface(modifier = Modifier.fillMaxWidth(), shape = ZiyuShapeTokens.Medium,
+                            color = if (app.packageName == selected) MaterialTheme.colorScheme.primaryContainer else tokens.cardBackground,
+                            border = io.github.xgl34222220.ziyu.ui.theme.ZiyuCardDefaults.border(),
+                            onClick = { onChoose(app.packageName) }) {
+                            Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                                Text(app.label, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(app.packageName, color = tokens.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                 }
             }

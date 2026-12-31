@@ -258,8 +258,18 @@ def _set_names(font: TTFont) -> None:
 
 
 def _validate_output(path: Path) -> dict[str, object]:
-    font = TTFont(str(path), lazy=False, recalcTimestamp=False)
+    file_size = path.stat().st_size
+    font = TTFont(str(path), lazy=True, recalcTimestamp=False)
     try:
+        required_tables = {"head", "maxp", "cmap", "hhea", "hmtx"}
+        if not required_tables.issubset(font.keys()):
+            raise CompositeError("复合字体缺少必要的 SFNT 表")
+        for entry in font.reader.tables.values():
+            if entry.offset < 0 or entry.length < 0 or entry.offset + entry.length > file_size:
+                raise CompositeError("复合字体表目录越过文件边界")
+        num_glyphs = int(font["maxp"].numGlyphs)
+        if num_glyphs <= 0 or num_glyphs != len(font.getGlyphOrder()):
+            raise CompositeError("复合字体字形数量无效")
         cmap = font.getBestCmap() or {}
         required = {"cjk": ord("中"), "latin": ord("A"), "digit": ord("1")}
         missing = [role for role, cp in required.items() if cp not in cmap]
@@ -269,6 +279,8 @@ def _validate_output(path: Path) -> dict[str, object]:
         bounds = {}
         for role, cp in required.items():
             glyph_name = cmap[cp]
+            if glyph_name == ".notdef" or glyph_name not in glyph_set:
+                raise CompositeError(f"复合字体的 {role} 字形映射无效")
             pen = BoundsPen(glyph_set)
             glyph_set[glyph_name].draw(pen)
             if pen.bounds is None:
@@ -276,7 +288,7 @@ def _validate_output(path: Path) -> dict[str, object]:
             bounds[role] = list(pen.bounds)
         return {
             "tables": list(font.keys()),
-            "glyphs": int(font["maxp"].numGlyphs),
+            "glyphs": num_glyphs,
             "coverage": len(cmap),
             "bounds": bounds,
             "upem": int(font["head"].unitsPerEm),
@@ -351,6 +363,9 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             temp_path = Path(temp.name)
         try:
             base.save(str(temp_path), reorderTables=False)
+            base.close()
+            base = None
+            gc.collect()
             _progress(args.progress, "validate", "正在验证复合字体", 74)
             validation = _validate_output(temp_path)
             os.chmod(temp_path, 0o644)
@@ -381,7 +396,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             result["manualTune"] = {"latinSizePercent": tune[0], "latinOffsetPercent": tune[1]}
         return result
     finally:
-        base.close()
+        if base is not None: base.close()
         if latin is not None: latin.close()
         if digit is not None: digit.close()
 

@@ -192,6 +192,11 @@ _diag_dump_once() {
         _diag_emit_file 'universal-font-next.conf' "$MODDIR/config/universal-font-next.conf"
         _diag_emit_file 'universal-font-cutover.conf' "$MODDIR/config/universal-font-cutover.conf"
         _diag_emit_file 'switch task' "$MODDIR/config/switch_task.conf"
+        _diag_emit_file 'axes task' "$MODDIR/config/axes_task.conf"
+        _diag_emit_file 'mix task' "$MODDIR/config/mix_task.conf"
+        _diag_emit_file 'composite progress' "$MODDIR/config/composite_progress.json"
+        _diag_emit_file 'mix last error' "$MODDIR/config/mix_last_error.txt"
+        _diag_emit_file 'mix finalize state' "$MODDIR/config/mix-finalize-state.conf"
         _diag_emit_file 'switch cleanup proof' "$MODDIR/config/switch_task_worker.pid.cleanup.json"
         _diag_emit_file 'next transaction journal' "$MODDIR/.ziyu-state/backup/next-transaction/journal.conf"
         _diag_emit_file 'pending module metadata' '/data/adb/modules_update/ziyu/module.prop'

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="xposed_scope">
+        <item>com.android.systemui</item>
+        <item>com.android.incallui</item>
+        <item>com.android.settings</item>
+        <item>com.android.deskclock</item>
+        <item>com.android.wallpaper.livepicker</item>
+        <item>com.android.launcher</item>
+        <item>com.oplus.wallpapers</item>
+        <item>com.oplus.aod</item>
+        <item>com.coloros.alarmclock</item>
+        <item>com.oplus.pantanal.ums</item>
+        <item>com.coloros.weather2</item>
+        <item>com.oplus.battery</item>
+        <item>com.coloros.assistantscreen</item>
+        <item>com.coloros.calendar</item>
+        <item>com.heytap.themestore</item>
+        <item>com.oplus.themestore</item>
+        <item>com.miui.home</item>
+        <item>com.miui.aod</item>
+        <item>com.android.thememanager</item>
+        <item>com.miui.weather2</item>
+        <item>com.miui.securitycenter</item>
+        <item>com.bbk.launcher2</item>
+        <item>com.vivo.aod</item>
+        <item>com.android.BBKClock</item>
+        <item>com.bbk.theme</item>
+        <item>com.vivo.weather</item>
+        <item>com.sec.android.app.launcher</item>
+        <item>com.samsung.android.app.aodservice</item>
+        <item>com.sec.android.app.clockpackage</item>
+        <item>com.samsung.android.incallui</item>
+        <item>com.meizu.flyme.launcher</item>
+        <item>com.meizu.flyme.aod</item>
+        <item>com.hihonor.android.launcher</item>
+        <item>com.hihonor.aod</item>
+        <item>com.hihonor.deskclock</item>
+        <item>com.google.android.apps.nexuslauncher</item>
+        <item>com.google.android.deskclock</item>
+        <item>com.google.android.dialer</item>
+    </string-array>
+</resources>

@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import io.github.xgl34222220.ziyu.FontItem
 import io.github.xgl34222220.ziyu.RootShell
@@ -31,10 +32,13 @@ private fun themeStoreReply(output: String): JSONObject? = runCatching {
 /** 保留锁屏时钟字体：避免换字体后锁屏/桌面时钟排版错位。 */
 @Composable
 internal fun KeepLockscreenCard() {
+    val context = LocalContext.current.applicationContext
+    val store = remember(context) { AppFontRulesStore(context) }
     var enabled by remember { mutableStateOf(true) }
     var loaded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
+    var confirmSystemUi by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     fun apply(value: Boolean) {
         if (busy) return
@@ -52,8 +56,19 @@ internal fun KeepLockscreenCard() {
                 "设置未保存，请重试。"
             } else {
                 enabled = actual == "enabled=1"
-                "已保存，重新应用字体后生效。"
+                store.setLockscreenClockHookEnabled(!enabled)
+                if (enabled) "已保存，重新应用字体或重启系统界面后恢复原样。"
+                else "已保存，需在 LSPosed 勾选「系统界面」并重启生效。"
             }
+        }
+    }
+    fun runRestartSystemUi() {
+        if (busy) return
+        busy = true
+        scope.launch {
+            val res = restartAppPackage(SYSTEMUI_PACKAGE, relaunch = false)
+            busy = false
+            message = res.getOrElse { it.message.orEmpty().ifBlank { "重启系统界面失败。" } }
         }
     }
     LaunchedEffect(Unit) {
@@ -61,23 +76,45 @@ internal fun KeepLockscreenCard() {
             "sh /data/adb/modules/ziyu/common/app_bridge.sh keep_lockscreen get",
             timeoutMs = 8_000L,
         )
-        enabled = !result.stdout.contains("enabled=0")
+        val actual = result.stdout.lineSequence().map(String::trim).firstOrNull {
+            it == "enabled=1" || it == "enabled=0"
+        }
+        if (actual != null) {
+            enabled = actual == "enabled=1"
+            store.setLockscreenClockHookEnabled(!enabled)
+        } else {
+            enabled = true
+        }
         loaded = true
     }
     SettingCard("保留锁屏时钟字体") {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ZiyuText(
                 if (enabled) "锁屏和桌面的时钟数字保持系统原样，避免排版错位。"
-                else "时钟数字也会换成你的字体，可能出现错位。",
+                else "锁屏/息屏内嵌时钟需在 LSPosed 勾选「系统界面」并重启生效。",
                 style = MaterialTheme.typography.bodySmall,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ZiyuButton(onClick = { apply(!enabled) }, enabled = loaded && !busy) {
                     ZiyuText(if (enabled) "改为一起替换" else "保留时钟字体")
                 }
+                if (!enabled) {
+                    ZiyuOutlinedButton(onClick = { confirmSystemUi = true }, enabled = loaded && !busy) {
+                        ZiyuText("重启系统界面")
+                    }
+                }
             }
             if (message.isNotBlank()) ZiyuText(message, style = MaterialTheme.typography.bodySmall)
         }
+    }
+    if (confirmSystemUi) {
+        SystemUiRestartConfirmDialog(
+            onDismiss = { confirmSystemUi = false },
+            onConfirm = {
+                confirmSystemUi = false
+                runRestartSystemUi()
+            },
+        )
     }
 }
 

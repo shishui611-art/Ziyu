@@ -1,5 +1,47 @@
 # 字域更新日志
 
+## v1.7.10 · 2026-12-31
+
+- **修复 `AppFontRuleHook` 在 Zygote 初始化阶段的空指针报错**：
+  - 将 `private static final Handler WRITER = new Handler(Looper.getMainLooper())` 改为按需懒初始化 `getWriter()`，解决 LSPosed 在 `Zygote.nativeSpecializeAppProcess` 阶段加载 `AppFontRuleHook` 时因主线程 `Looper` 尚未就绪触发 `NullPointerException` 导致规则 Hook 失效的问题。
+- **跨 ROM 锁屏与系统组件字体 LSPosed 接管（`LockscreenClockHook`）**：
+  - 新增 `Resources.getFont(int)` 拦截，覆盖来电界面（`InCallUI`）、时钟、天气、负一屏、设置等通过 `res/font/` 加载的数字字体。
+  - 扩充目标包与字体匹配规则，兼顾 **ColorOS / Realme UI / OxygenOS**、**HyperOS / MIUI**、**OriginOS**、**One UI**、**Flyme**、**MagicOS** 与 **Pixel / AOSP** 的锁屏时钟、息屏、桌面、来电、流体云、天气、电池、日历、手机管家与主题商店组件，同时排除图标、Emoji、LaTeX 公式、等宽与代码字体。
+- **跨 ROM 系统应用快捷入口、全系统应用搜索与安全重启**：
+  - `res/values/arrays.xml` 与 `AndroidManifest.xml` 补齐跨 ROM 推荐 `xposedscope` 与 `<queries>`；各机型自动按本机已安装情况过滤显示。
+  - `common/app_bridge.sh` 新增 `list_system_apps` 只读枚举接口；`restart_app` 扩展跨 ROM 桌面与后台服务判定，并将 `com.android.phone`、`com.android.server.telecom` 列入保护名单（避免掉网；来电字体通过重启 `com.android.incallui` 生效）。
+  - `UncoveredAppsPage.kt`「系统应用」标签页在常用预设下方新增按需 **「加载全部系统应用」** 入口（零初始耗时），支持任何 ROM 搜索选择、扫描与重启系统组件。
+- **同步 `FontToolsPage.kt` 提示文案**为跨 ROM 通用表述。
+- 对比上一正式版 `v1.7.7` 的完整发布说明见 [v1.7.10 发布说明](RELEASE_NOTES_ziyu-v1.7.10.md)。
+
+## v1.7.9 · 2026-12-31
+
+- **新增锁屏与息屏时钟 LSPosed 接管（`LockscreenClockHook`）**：
+  - 针对 ColorOS 17（`PLK110` 实机排查）锁屏大时钟直接从 `KeyguardPersonalityClocks.apk` `assets/fonts/tunable/OPPOSans4.0.ttf` 加载、绕开 `/system/fonts/` 的机制，新增专用 `LockscreenClockHook` 并注册至 `xposed_init`、`proguard-rules.pro` 与 `xposedscope`。
+  - 覆盖 `com.android.systemui`、`com.android.launcher`、`com.oplus.wallpapers`、`com.oplus.aod`、`com.coloros.alarmclock`、`com.heytap.themestore`、`com.oplus.themestore` 及 HyperOS/OriginOS/AOSP 时钟与桌面包；拦截 `Typeface.createFromAsset`、`createFromFile` 及 `Typeface.Builder` 链路，解析 `setWeight`、`setItalic` 与 `setFontVariationSettings`（含 `wght` 轴），并做有界缓存以降低预加载循环开销。
+- **优化 `AppFontRuleHook` 与 DE 存储扫描兼容**：
+  - 关键词模式放行含 `clock` 的字体名称（仍保留 `symbol`/`icon`/`emoji`/`fontawesome`/`material`/`dingbat` 安全排除），并同步解析 `setFontVariationSettings` 的 `wght` 轴。
+  - `common/app_bridge.sh` 的 `app_font_scan` 同时支持 `/data/user_de/0/<pkg>/cache` 与 `/data/data/<pkg>/cache`，适配系统界面、系统桌面等直启存储进程。
+- **新增系统应用 LSPosed 适配入口与 App 内一键重启**：
+  - `AndroidManifest.xml` 增加 `xposedscope` 与目标系统包 `<queries>`。
+  - `UncoveredAppsPage.kt` 与 `AppFontRulesStore.kt` 新增「锁屏与系统应用适配（LSPosed）」卡片、常用系统应用快捷选择、「普通应用 / 系统应用」分栏搜索，以及直接「重启应用」/「重启系统界面」按钮（重启 `com.android.systemui` 前弹出确认框）。
+  - `common/app_bridge.sh` 新增 `restart_app <pkg> [relaunch]` 安全重启命令（`com.android.systemui` 走进程重建并等待新 PID，其余应用走 `am force-stop` 并按需重开启动页）。
+  - `FontToolsPage.kt` 的「保留锁屏时钟字体」开关与 LSPosed 锁屏接管偏好双向同步，关闭保留时显示指引与「重启系统界面」入口。
+- 详细说明与待验证项见 [v1.7.9 发布说明](RELEASE_NOTES_ziyu-v1.7.9.md)。
+
+## v1.7.8 · 2026-12-29
+
+- **修复复合字体验证卡顿在 93% 与内存峰值过高**：
+  - `common/legacy_v14_4/composite_font.py` 与 `common/composite_font.py` 在 `base.save()` 后立即关闭并释放 `base` 对象，`_validate_output()` 改为 `lazy=True` 打开并校核必要 SFNT 表、表目录偏移边界、`maxp` 字形数与 `cmap` 核心字符（`中`/`A`/`1`）有效轮廓，避免对整份中文字体全表反编译造成长时间卡顿或 OOM。
+- **恢复单档同源字体组合快速路径**：
+  - `common/legacy_v14_4/v142_weighted_mix.sh` 在 `start_prepare_job()` 记录字体格式；单档且中文/英文/数字同源同轴、无手动微调（非 TTC）时直接复用中文准备产物作为英文和数字输入，命中 `font_mix_engine.sh` 的 `same-source` 快速路径。
+- **补充组合子进程异常退出检测与日志**：
+  - `common/legacy_v14_4/v142_weighted_mix.sh` 在 `worker` 与 `worker_multiweight` 轮询中监测 `config/mix_worker.pid` 存活；确认子进程已退出且未写入终态时立即记录原因、清理过期锁并标记任务失败，避免长期停留在 `running`。
+  - `common/legacy_v14_4/font_mix_engine.sh` 补充 `same-source` 命中、`composite_font.py` 返回码及任务结束日志。
+- **补齐组合任务诊断导出**：
+  - `DiagnosticExportUi.kt` 与 `common/diagnostic_bundle.sh` 新增导出 `mix_task.conf`、`composite_progress.json`、`mix_last_error.txt` 与 `mix-finalize-state.conf`。
+- 详细说明与待验证项见 [v1.7.8 发布说明](RELEASE_NOTES_ziyu-v1.7.8.md)。
+
 ## v1.7.7 · 2026-12-27
 
 - **修复“模块会自动关闭”与默认字体下软重启拦截**：

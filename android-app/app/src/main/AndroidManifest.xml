@@ -21,6 +21,48 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <package android:name="com.android.systemui" />
+        <package android:name="com.android.incallui" />
+        <package android:name="com.android.settings" />
+        <package android:name="com.android.deskclock" />
+        <package android:name="com.android.wallpaper.livepicker" />
+        <package android:name="com.android.launcher" />
+        <package android:name="com.oplus.wallpapers" />
+        <package android:name="com.oplus.aod" />
+        <package android:name="com.coloros.alarmclock" />
+        <package android:name="com.oplus.pantanal.ums" />
+        <package android:name="com.coloros.weather2" />
+        <package android:name="com.oplus.battery" />
+        <package android:name="com.coloros.assistantscreen" />
+        <package android:name="com.coloros.calendar" />
+        <package android:name="com.coloros.phonemanager" />
+        <package android:name="com.coloros.compass2" />
+        <package android:name="com.oplus.games" />
+        <package android:name="com.heytap.themestore" />
+        <package android:name="com.oplus.themestore" />
+        <package android:name="com.miui.home" />
+        <package android:name="com.miui.aod" />
+        <package android:name="com.android.thememanager" />
+        <package android:name="com.miui.weather2" />
+        <package android:name="com.miui.securitycenter" />
+        <package android:name="com.bbk.launcher2" />
+        <package android:name="com.vivo.aod" />
+        <package android:name="com.android.BBKClock" />
+        <package android:name="com.bbk.theme" />
+        <package android:name="com.vivo.weather" />
+        <package android:name="com.sec.android.app.launcher" />
+        <package android:name="com.samsung.android.app.aodservice" />
+        <package android:name="com.sec.android.app.clockpackage" />
+        <package android:name="com.samsung.android.incallui" />
+        <package android:name="com.meizu.flyme.launcher" />
+        <package android:name="com.meizu.flyme.aod" />
+        <package android:name="com.android.alarmclock" />
+        <package android:name="com.hihonor.android.launcher" />
+        <package android:name="com.hihonor.aod" />
+        <package android:name="com.hihonor.deskclock" />
+        <package android:name="com.google.android.apps.nexuslauncher" />
+        <package android:name="com.google.android.deskclock" />
+        <package android:name="com.google.android.dialer" />
     </queries>
 
     <application
@@ -36,9 +78,10 @@
         android:theme="@style/Theme.Ziyu">
 
         <meta-data android:name="xposedmodule" android:value="true" />
-        <meta-data android:name="xposeddescription" android:value="对用户在 LSPosed 勾选的应用，支持 WebView 网页字体、Google Sans 与按应用自定义规则接管字体" />
+        <meta-data android:name="xposeddescription" android:value="对用户在 LSPosed 勾选的应用，支持锁屏/息屏时钟、WebView 网页字体、Google Sans 与按应用规则接管字体" />
         <meta-data android:name="xposedminversion" android:value="82" />
         <meta-data android:name="xposedsharedprefs" android:value="true" />
+        <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
 
         <activity
             android:name=".MainActivity"

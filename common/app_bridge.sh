@@ -311,7 +311,7 @@ if [ "${1:-}" = toolbox ]; then
     [ -f "$MODDIR/common/font_toolbox.sh" ] || { printf '{"status":"error","message":"字体工具箱组件不可用"}\n'; exit 1; }
     exec sh "$MODDIR/common/font_toolbox.sh" "$@"
 fi
-# 读取/清理目标应用内 LSPosed 字体扫描结果（目标应用私有 cache 目录，限制 64 KB）。
+# 读取/清理目标应用内 LSPosed 字体扫描结果（兼容 DE 与 CE 私有 cache 目录，限制 64 KB）。
 if [ "${1:-}" = app_font_scan ]; then
     [ "$(id -u 2>/dev/null)" = 0 ] || { printf '{"status":"error","message":"需要 Root 权限"}\n'; exit 1; }
     _afs_action="${2:-read}"
@@ -319,10 +319,22 @@ if [ "${1:-}" = app_font_scan ]; then
     printf '%s\n' "$_afs_pkg" | grep -Eq '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$' || {
         printf '{"status":"error","message":"应用包名无效"}\n'; exit 2;
     }
-    _afs_file="/data/data/$_afs_pkg/cache/ziyu_font_scan.json"
+    _afs_ce="/data/data/$_afs_pkg/cache/ziyu_font_scan.json"
+    _afs_de="/data/user_de/0/$_afs_pkg/cache/ziyu_font_scan.json"
     case "$_afs_action" in
         read)
-            if [ ! -f "$_afs_file" ] || [ -L "$_afs_file" ]; then
+            _afs_file=''
+            _afs_has_ce=0; _afs_has_de=0
+            [ -f "$_afs_ce" ] && [ ! -L "$_afs_ce" ] && _afs_has_ce=1
+            [ -f "$_afs_de" ] && [ ! -L "$_afs_de" ] && _afs_has_de=1
+            if [ "$_afs_has_de" = 1 ] && [ "$_afs_has_ce" = 1 ]; then
+                if [ "$_afs_de" -nt "$_afs_ce" ]; then _afs_file="$_afs_de"; else _afs_file="$_afs_ce"; fi
+            elif [ "$_afs_has_de" = 1 ]; then
+                _afs_file="$_afs_de"
+            elif [ "$_afs_has_ce" = 1 ]; then
+                _afs_file="$_afs_ce"
+            fi
+            if [ -z "$_afs_file" ]; then
                 printf '{"status":"ok","data":{"package":"%s","items":[]}}\n' "$_afs_pkg"
                 exit 0
             fi
@@ -337,13 +349,106 @@ if [ "${1:-}" = app_font_scan ]; then
             exit 0
             ;;
         clear)
-            [ ! -L "$_afs_file" ] && rm -f "$_afs_file" 2>/dev/null || true
+            [ ! -L "$_afs_ce" ] && rm -f "$_afs_ce" 2>/dev/null || true
+            [ ! -L "$_afs_de" ] && rm -f "$_afs_de" 2>/dev/null || true
             printf '{"status":"ok","data":{"package":"%s","cleared":true}}\n' "$_afs_pkg"
             exit 0
             ;;
         *)
             printf '{"status":"error","message":"未知扫描操作"}\n'; exit 2 ;;
     esac
+fi
+# 安全重启指定应用或系统界面（用于使 LSPosed 字体规则与锁屏时钟接管即时生效）。
+if [ "${1:-}" = restart_app ]; then
+    [ "$(id -u 2>/dev/null)" = 0 ] || { printf '{"status":"error","message":"需要 Root 权限"}\n'; exit 1; }
+    _ra_pkg="${2:-}"
+    _ra_relaunch="${3:-1}"
+    printf '%s\n' "$_ra_pkg" | grep -Eq '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$' || {
+        printf '{"status":"error","message":"应用包名无效"}\n'; exit 2;
+    }
+    case "$_ra_pkg" in
+        android|system|io.github.shishui611_art.ziyu|com.android.providers.settings|com.android.phone|com.android.server.telecom)
+            printf '{"status":"error","message":"不支持直接重启该核心进程"}\n'; exit 2 ;;
+    esac
+    if ! pm path "$_ra_pkg" 2>/dev/null | grep -q '^package:'; then
+        printf '{"status":"error","message":"设备上未安装该应用"}\n'; exit 1
+    fi
+    if [ "$_ra_pkg" = "com.android.systemui" ]; then
+        _ra_old_pids=$(pidof com.android.systemui 2>/dev/null | tr '\n' ' ')
+        if [ -n "$_ra_old_pids" ]; then
+            kill -9 $_ra_old_pids 2>/dev/null || kill $_ra_old_pids 2>/dev/null || killall com.android.systemui 2>/dev/null || true
+        else
+            killall com.android.systemui 2>/dev/null || true
+        fi
+        _ra_new_ok=0
+        _ra_i=0
+        while [ "$_ra_i" -lt 10 ]; do
+            sleep 0.35 2>/dev/null || sleep 1
+            _ra_cur_pids=$(pidof com.android.systemui 2>/dev/null | tr '\n' ' ')
+            if [ -n "$_ra_cur_pids" ] && [ "$_ra_cur_pids" != "$_ra_old_pids" ]; then
+                _ra_new_ok=1
+                break
+            fi
+            _ra_i=$((_ra_i + 1))
+        done
+        if [ "$_ra_new_ok" = 1 ]; then
+            printf '{"status":"ok","data":{"package":"com.android.systemui","mode":"systemui-respawn","restarted":true,"launched":false,"message":"系统界面已重启，锁屏时钟与界面会短暂刷新。"}}\n'
+        else
+            printf '{"status":"ok","data":{"package":"com.android.systemui","mode":"systemui-respawn","restarted":true,"launched":false,"message":"已发送重启指令，请稍候系统界面自动恢复。"}}\n'
+        fi
+        exit 0
+    fi
+    am force-stop "$_ra_pkg" >/dev/null 2>&1 || true
+    case "$_ra_pkg" in
+        com.android.launcher|com.miui.home|com.bbk.launcher2|com.sec.android.app.launcher|com.meizu.flyme.launcher|com.hihonor.android.launcher|com.google.android.apps.nexuslauncher)
+            _ra_lpids=$(pidof "$_ra_pkg" 2>/dev/null | tr '\n' ' ')
+            if [ -n "$_ra_lpids" ]; then
+                kill $_ra_lpids 2>/dev/null || true
+            fi
+            ;;
+    esac
+    _ra_launched=false
+    if [ "$_ra_relaunch" = 1 ]; then
+        case "$_ra_pkg" in
+            com.oplus.aod|com.miui.aod|com.vivo.aod|com.samsung.android.app.aodservice|com.meizu.flyme.aod|com.hihonor.aod|com.oplus.pantanal.ums|com.android.incallui|com.samsung.android.incallui|com.android.wallpaper.livepicker|com.android.launcher|com.miui.home|com.bbk.launcher2|com.sec.android.app.launcher|com.meizu.flyme.launcher|com.hihonor.android.launcher|com.google.android.apps.nexuslauncher) ;;
+            *)
+                _ra_comp=$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$_ra_pkg" 2>/dev/null | tail -n 1 | tr -d '\r ')
+                case "$_ra_comp" in
+                    */*)
+                        if printf '%s\n' "$_ra_comp" | grep -Eq '^[^/[:space:]]+/[^[:space:]]+$'; then
+                            if am start --user 0 -n "$_ra_comp" >/dev/null 2>&1; then
+                                _ra_launched=true
+                            fi
+                        fi
+                        ;;
+                esac
+                ;;
+        esac
+    fi
+    if [ "$_ra_launched" = true ]; then
+        printf '{"status":"ok","data":{"package":"%s","mode":"force-stop","restarted":true,"launched":true,"message":"已重启并重新打开应用。"}}\n' "$_ra_pkg"
+    else
+        printf '{"status":"ok","data":{"package":"%s","mode":"force-stop","restarted":true,"launched":false,"message":"已重启应用进程。"}}\n' "$_ra_pkg"
+    fi
+    exit 0
+fi
+# 按需列出本机全部系统应用包名（仅在用户点开“加载全部系统应用”时调用）。
+if [ "${1:-}" = list_system_apps ]; then
+    [ "$(id -u 2>/dev/null)" = 0 ] || { printf '{"status":"error","message":"需要 Root 权限"}\n'; exit 1; }
+    printf '{"status":"ok","data":{"packages":['
+    _lsa_first=1
+    pm list packages -s 2>/dev/null | sed 's/^package://' | tr -d '\r' |
+        grep -E '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$' | sort -u |
+        while IFS= read -r _lsa_pkg; do
+            if [ "$_lsa_first" = 1 ]; then
+                printf '"%s"' "$_lsa_pkg"
+                _lsa_first=0
+            else
+                printf ',"%s"' "$_lsa_pkg"
+            fi
+        done
+    printf ']}}\n'
+    exit 0
 fi
 if [ "${1:-}" = boot_safety ]; then
     [ "$#" -eq 2 ] || { printf 'status=error\nreason=invalid-arguments\n'; exit 2; }

@@ -5,6 +5,8 @@ import android.app.Application;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.graphics.Typeface;
+import android.graphics.fonts.FontVariationAxis;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import java.io.File;
@@ -38,8 +40,14 @@ public final class AppFontRuleHook implements IXposedHookLoadPackage {
     private static final String MODULE_PACKAGE = "io.github.shishui611_art.ziyu";
     private static final String PREFS_NAME = "ziyu_app_font_rules";
     private static final int MAX_SCAN_ITEMS = 64;
-    private static final Pattern EXCLUDED = Pattern.compile(
+    private static final Pattern EXCLUDED_ALL = Pattern.compile(
         "(?i)(?:code|mono|symbol|icon|emoji|clock|math|dingbat|fontawesome|material)"
+    );
+    private static final Pattern EXCLUDED_KEYWORDS = Pattern.compile(
+        "(?i)(?:symbol|icon|emoji|fontawesome|material|dingbat)"
+    );
+    private static final Pattern WGHT_SETTING = Pattern.compile(
+        "(?i)['\"]?wght['\"]?\\s+([0-9]+(?:\\.[0-9]+)?)"
     );
     private static final Pattern SYSTEM_GENERIC = Pattern.compile(
         "(?i)^(?:sans-serif(?:-(?:thin|light|medium|black|condensed|smallcaps))?|serif|monospace|default|default-bold)$"
@@ -51,7 +59,7 @@ public final class AppFontRuleHook implements IXposedHookLoadPackage {
     private static final Map<Object, BuilderMeta> BUILDER_META =
         Collections.synchronizedMap(new WeakHashMap<>());
     private static final Set<String> SCANNED = Collections.synchronizedSet(new LinkedHashSet<>());
-    private static final Handler WRITER = new Handler(Looper.getMainLooper());
+    private static volatile Handler writer;
     private static volatile boolean writePending = false;
     private static volatile String activePackage = "";
     private static volatile String ruleMode = "off";
@@ -102,6 +110,16 @@ public final class AppFontRuleHook implements IXposedHookLoadPackage {
         }
     }
 
+    private static Handler getWriter() {
+        Handler h = writer;
+        if (h != null) return h;
+        Looper main = Looper.getMainLooper();
+        if (main == null) return null;
+        h = new Handler(main);
+        writer = h;
+        return h;
+    }
+
     private static void recordScan(String rawHint) {
         if (!scanEnabled || rawHint == null) return;
         String clean = rawHint.trim();
@@ -111,8 +129,10 @@ public final class AppFontRuleHook implements IXposedHookLoadPackage {
             if (SCANNED.size() >= MAX_SCAN_ITEMS || !SCANNED.add(clean)) return;
         }
         if (writePending) return;
+        Handler h = getWriter();
+        if (h == null) return;
         writePending = true;
-        WRITER.postDelayed(() -> {
+        h.postDelayed(() -> {
             writePending = false;
             flushScanFile();
         }, 1200L);
@@ -140,13 +160,33 @@ public final class AppFontRuleHook implements IXposedHookLoadPackage {
     private static boolean shouldIntercept(String hint) {
         if ("off".equals(ruleMode) || hint == null || hint.isEmpty()) return false;
         if (SYSTEM_GENERIC.matcher(hint.trim()).matches()) return false;
-        if (EXCLUDED.matcher(hint).find()) return false;
-        if ("all".equals(ruleMode)) return true;
+        if ("all".equals(ruleMode)) {
+            return !EXCLUDED_ALL.matcher(hint).find();
+        }
+        if (EXCLUDED_KEYWORDS.matcher(hint).find()) return false;
         String lower = hint.toLowerCase(Locale.ROOT);
         for (String kw : ruleKeywords) {
             if (lower.contains(kw)) return true;
         }
         return false;
+    }
+
+    private static int parseWghtFromSettings(Object arg) {
+        if (arg instanceof String) {
+            Matcher m = WGHT_SETTING.matcher((String) arg);
+            if (m.find()) {
+                try {
+                    return Math.max(100, Math.min(900, Math.round(Float.parseFloat(m.group(1)))));
+                } catch (NumberFormatException ignored) { }
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && arg instanceof FontVariationAxis[]) {
+            for (FontVariationAxis axis : (FontVariationAxis[]) arg) {
+                if (axis != null && "wght".equalsIgnoreCase(axis.getTag())) {
+                    return Math.max(100, Math.min(900, Math.round(axis.getStyleValue())));
+                }
+            }
+        }
+        return -1;
     }
 
     private static int inferWeight(String hint, int style) {
@@ -281,6 +321,16 @@ public final class AppFontRuleHook implements IXposedHookLoadPackage {
                     BuilderMeta meta = BUILDER_META.get(param.thisObject);
                     if (meta != null && param.args.length > 0 && param.args[0] instanceof Boolean) {
                         meta.italic = (Boolean) param.args[0];
+                    }
+                }
+            });
+            XposedBridge.hookAllMethods(builder, "setFontVariationSettings", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    BuilderMeta meta = BUILDER_META.get(param.thisObject);
+                    if (meta != null && param.args != null && param.args.length > 0 && param.args[0] != null) {
+                        int wght = parseWghtFromSettings(param.args[0]);
+                        if (wght > 0) meta.weight = wght;
                     }
                 }
             });

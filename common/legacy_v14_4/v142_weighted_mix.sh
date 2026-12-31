@@ -402,7 +402,8 @@ start_prepare_job() {
         fi
         _spj_tmp="$_spj_status.tmp.$$"
         {
-            printf 'state=%s\nmessage=%s\nexitCode=%s\n' "$_spj_state" "$_spj_message" "$_spj_code"
+            printf 'state=%s\nmessage=%s\nexitCode=%s\nformat=%s\n' \
+                "$_spj_state" "$_spj_message" "$_spj_code" "${FONT_CHECK_FORMAT:-UNKNOWN}"
         } >"$_spj_tmp" 2>/dev/null && mv -f "$_spj_tmp" "$_spj_status" 2>/dev/null
         rm -f "$_spj_tmp" 2>/dev/null || true
         [ "$_spj_state" = success ]
@@ -451,6 +452,89 @@ parallel_prepare_slots() {
     _pps_prefix="${9:-}"
     _pps_pmin="${10:-4}"
     _pps_pmax="${11:-30}"
+
+    if [ -z "${ZIYU_MIX_TARGET_WEIGHTS:-}" ] && \
+       [ "$_pps_cjk" = "$_pps_latin" ] && [ "$_pps_cjk" = "$_pps_digit" ] && \
+       [ "$_pps_cjk_axes" = "$_pps_latin_axes" ] && [ "$_pps_cjk_axes" = "$_pps_digit_axes" ] && \
+       [ "${ZIYU_MIX_LATIN_SIZE:-0}" = 0 ] && [ "${ZIYU_MIX_LATIN_OFFSET:-0}" = 0 ]; then
+        update_task "$_pps_wanted" running "${_pps_prefix}正在准备同源字体" "$_pps_pmin" '' ''
+        start_prepare_job cjk "$_pps_cjk" "$_pps_cjk_axes" "$_pps_root" ZiyuMixCJK
+        _pps_cjk_pid="$PREPARE_JOB_PID"
+        while [ ! -s "$_pps_root/prepare-cjk.status" ]; do
+            kill -0 "$_pps_cjk_pid" 2>/dev/null || break
+            sleep 1
+        done
+        wait "$_pps_cjk_pid" 2>/dev/null; _pps_cjk_rc=$?
+        _pps_cjk_state=$(read_value "$_pps_root/prepare-cjk.status" state)
+        if [ "$_pps_cjk_rc" -ne 0 ] || [ "$_pps_cjk_state" != success ]; then
+            [ ! -f "$_pps_root/prepare-cjk.log" ] || cat "$_pps_root/prepare-cjk.log" >>"$LOG_FILE" 2>/dev/null
+            prune_prepare_cache
+            PREPARE_JOBS_COMPLETED=1
+            PREPARE_JOBS_FAILED_ROLE=cjk
+            PREPARE_JOBS_FAILED_MESSAGE=$(read_value "$_pps_root/prepare-cjk.status" message)
+            [ -n "$PREPARE_JOBS_FAILED_MESSAGE" ] || PREPARE_JOBS_FAILED_MESSAGE='字体准备进程异常退出，请查看详细日志'
+            return 1
+        fi
+        _pps_cjk_fmt=$(read_value "$_pps_root/prepare-cjk.status" format)
+        if [ "$_pps_cjk_fmt" != TTC ] && [ -s "$_pps_root/fonts/ZiyuMixCJK-Regular.ttf" ]; then
+            _pps_cjk_file="$_pps_root/fonts/ZiyuMixCJK-Regular.ttf"
+            for _pps_dst in "$_pps_root/fonts/ZiyuMixLatin-Regular.ttf" "$_pps_root/fonts/ZiyuMixDigit-Regular.ttf"; do
+                rm -f "$_pps_dst" 2>/dev/null || true
+                ln "$_pps_cjk_file" "$_pps_dst" 2>/dev/null || cp -f "$_pps_cjk_file" "$_pps_dst" 2>/dev/null || {
+                    [ ! -f "$_pps_root/prepare-cjk.log" ] || cat "$_pps_root/prepare-cjk.log" >>"$LOG_FILE" 2>/dev/null
+                    prune_prepare_cache
+                    PREPARE_JOBS_FAILED_ROLE=cjk
+                    PREPARE_JOBS_FAILED_MESSAGE='无法复用同源字体文件'
+                    return 1
+                }
+                chmod 0644 "$_pps_dst" 2>/dev/null || true
+            done
+            printf '[MIX_PREPARE] task=%s stage=reuse-same-source roles=latin,digit family=%s axes=%s\n' \
+                "${_wanted:-unknown}" "$_pps_cjk" "$_pps_cjk_axes" >>"$LOG_FILE"
+            [ ! -f "$_pps_root/prepare-cjk.log" ] || cat "$_pps_root/prepare-cjk.log" >>"$LOG_FILE" 2>/dev/null
+            prune_prepare_cache
+            PREPARE_JOBS_COMPLETED=3
+            PREPARE_JOBS_FAILED_ROLE=''
+            PREPARE_JOBS_FAILED_MESSAGE=''
+            update_task "$_pps_wanted" running "${_pps_prefix}同源字体已就绪（3/3）" "$_pps_pmax" '' ''
+            return 0
+        fi
+        # TTC collections may pick different faces per role; prepare latin/digit normally.
+        start_prepare_job latin "$_pps_latin" "$_pps_latin_axes" "$_pps_root" ZiyuMixLatin
+        _pps_latin_pid="$PREPARE_JOB_PID"
+        start_prepare_job digit "$_pps_digit" "$_pps_digit_axes" "$_pps_root" ZiyuMixDigit \
+            "$_pps_latin_pid" "$_pps_root/prepare-latin.status"
+        _pps_digit_pid="$PREPARE_JOB_PID"
+        _pps_last_completed=1
+        _pps_span=$((_pps_pmax - _pps_pmin))
+        [ "$_pps_span" -ge 0 ] || _pps_span=0
+        _pps_percent=$((_pps_pmin + (_pps_span / 3)))
+        update_task "$_pps_wanted" running "${_pps_prefix}字体准备中（1/3）" "$_pps_percent" '' ''
+        while :; do
+            prepare_jobs_finished "$_pps_root"
+            if [ "$PREPARE_JOBS_COMPLETED" -ne "$_pps_last_completed" ]; then
+                _pps_last_completed="$PREPARE_JOBS_COMPLETED"
+                _pps_percent=$((_pps_pmin + (_pps_span * _pps_last_completed / 3)))
+                update_task "$_pps_wanted" running "${_pps_prefix}字体准备中（$_pps_last_completed/3）" "$_pps_percent" '' ''
+            fi
+            [ "$PREPARE_JOBS_COMPLETED" -eq 3 ] && break
+            sleep 1
+        done
+        wait "$_pps_latin_pid" 2>/dev/null; _pps_latin_rc=$?
+        wait "$_pps_digit_pid" 2>/dev/null; _pps_digit_rc=$?
+        prepare_jobs_finished "$_pps_root"
+        for _pps_role in cjk latin digit; do
+            [ ! -f "$_pps_root/prepare-${_pps_role}.log" ] || cat "$_pps_root/prepare-${_pps_role}.log" >>"$LOG_FILE" 2>/dev/null
+        done
+        prune_prepare_cache
+        if [ "$PREPARE_JOBS_COMPLETED" -ne 3 ] || [ "$_pps_latin_rc" -ne 0 ] || \
+           [ "$_pps_digit_rc" -ne 0 ] || [ -n "$PREPARE_JOBS_FAILED_ROLE" ]; then
+            [ -n "$PREPARE_JOBS_FAILED_ROLE" ] || PREPARE_JOBS_FAILED_ROLE=unknown
+            [ -n "$PREPARE_JOBS_FAILED_MESSAGE" ] || PREPARE_JOBS_FAILED_MESSAGE='字体准备进程异常退出，请查看详细日志'
+            return 1
+        fi
+        return 0
+    fi
 
     update_task "$_pps_wanted" running "${_pps_prefix}正在并行准备中文、英文和数字字体" "$_pps_pmin" '' ''
     start_prepare_job cjk "$_pps_cjk" "$_pps_cjk_axes" "$_pps_root" ZiyuMixCJK
@@ -527,6 +611,31 @@ rewrite_public_config() {
     } >"$_tmp" 2>/dev/null && mv -f "$_tmp" "$MIX_CONF" 2>/dev/null
     cp -f "$MIX_CONF" "$AXES_CONF" 2>/dev/null || true
     chmod 0644 "$MIX_CONF" "$AXES_CONF" 2>/dev/null || true
+}
+
+mix_child_worker_dead() {
+    [ -s "$CONFIG_DIR/mix_worker.pid" ] || return 1
+    _mcwd_pid=$(sed -n '1{s/[^0-9].*$//;p;}' "$CONFIG_DIR/mix_worker.pid" 2>/dev/null)
+    case "$_mcwd_pid" in ''|*[!0-9]*) return 1 ;; esac
+    kill -0 "$_mcwd_pid" 2>/dev/null && return 1
+    return 0
+}
+
+mix_handle_child_worker_exit() {
+    _mhc_prefix="${1:-}"
+    _mhc_msg=$(tail -n1 "$CONFIG_DIR/mix_last_error.txt" 2>/dev/null | tr -d '\r')
+    [ -n "$_mhc_msg" ] || _mhc_msg='复合字体生成子进程异常退出（可能是内存不足），请重试或更换体积较小的字体'
+    rm -f "$CONFIG_DIR/mix_worker.pid" 2>/dev/null || true
+    if [ -e "$LOCK_FILE" ]; then
+        _mhc_lock_pid=$(sed -n '1{s/[^0-9].*$//;p;}' "$LOCK_FILE" 2>/dev/null)
+        if [ -z "$_mhc_lock_pid" ] || ! kill -0 "$_mhc_lock_pid" 2>/dev/null; then
+            rm -f "$LOCK_FILE" 2>/dev/null || true
+        fi
+    fi
+    printf '[MIX_ERROR] task=%s child=%s reason=child-worker-exited message=%s\n' \
+        "$_wanted" "$_child" "$_mhc_msg" >>"$LOG_FILE" 2>/dev/null || true
+    update_task "$_wanted" failed "${_mhc_prefix}${_mhc_msg}" 100 "$_child" "$(date +%s)"
+    rm -rf "$_root"; clear_worker_pid "$_wanted"; exit 1
 }
 
 mix_cancel_checkpoint() {
@@ -673,6 +782,7 @@ worker_multiweight() {
         _wm_comp_span=$((_wm_next_pct - _wm_prep_end))
         [ "$_wm_comp_span" -ge 1 ] || _wm_comp_span=1
         _loops=0
+        _dead_checks=0
         _wm_done=false
         while [ "$_loops" -lt 360 ]; do
             mix_cancel_checkpoint
@@ -700,7 +810,23 @@ worker_multiweight() {
                         update_task "$_wanted" failed "${_wm_prefix}$_base_message" 100 "$_child" "$(date +%s)"
                         rm -rf "$_root"; clear_worker_pid "$_wanted"; exit 1
                         ;;
-                    *) update_task "$_wanted" running "${_wm_prefix}$_base_message" "$_mapped" "$_child" '' ;;
+                    *)
+                        if [ "$_loops" -ge 3 ] && mix_child_worker_dead; then
+                            _recheck_state=$(read_value "$BASE_TASK_FILE" state)
+                            case "$_recheck_state" in
+                                success|failed) _dead_checks=0 ;;
+                                *)
+                                    _dead_checks=$((_dead_checks + 1))
+                                    if [ "$_dead_checks" -ge 2 ]; then
+                                        mix_handle_child_worker_exit "$_wm_prefix"
+                                    fi
+                                    ;;
+                            esac
+                        else
+                            _dead_checks=0
+                        fi
+                        update_task "$_wanted" running "${_wm_prefix}$_base_message" "$_mapped" "$_child" ''
+                        ;;
                 esac
             fi
             sleep 2
@@ -836,6 +962,7 @@ worker() {
 
     update_task "$_wanted" running '完整复合字体正在后台生成' 36 "$_child" ''
     _loops=0
+    _dead_checks=0
     while [ "$_loops" -lt 360 ]; do
         mix_cancel_checkpoint
         _base_task=$(read_value "$BASE_TASK_FILE" task)
@@ -876,7 +1003,23 @@ worker() {
                     update_task "$_wanted" failed "$_base_message" 100 "$_child" "$(date +%s)"
                     rm -rf "$_root"; clear_worker_pid "$_wanted"; exit 1
                     ;;
-                *) update_task "$_wanted" running "$_base_message" "$_mapped" "$_child" '' ;;
+                *)
+                    if [ "$_loops" -ge 3 ] && mix_child_worker_dead; then
+                        _recheck_state=$(read_value "$BASE_TASK_FILE" state)
+                        case "$_recheck_state" in
+                            success|failed) _dead_checks=0 ;;
+                            *)
+                                _dead_checks=$((_dead_checks + 1))
+                                if [ "$_dead_checks" -ge 2 ]; then
+                                    mix_handle_child_worker_exit ''
+                                fi
+                                ;;
+                        esac
+                    else
+                        _dead_checks=0
+                    fi
+                    update_task "$_wanted" running "$_base_message" "$_mapped" "$_child" ''
+                    ;;
             esac
         fi
         sleep 2

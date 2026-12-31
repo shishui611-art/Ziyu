@@ -157,7 +157,7 @@ internal suspend fun exportSanitizedDiagnostic(context: Context): DiagnosticExpo
             printf 'privacy=no serial, accounts or chat content collected; font names, paths, selected axes and exception stacks included\n'
         } > "${'$'}OUT" 2>/dev/null || exit 21
         # Explicit allowlist: never export arbitrary config files or all system properties.
-        for name in axes_task.conf switch_task.conf font_mix.conf device-font-engine.conf self-mount.conf; do
+        for name in axes_task.conf mix_task.conf composite_progress.json mix_last_error.txt mix-finalize-state.conf switch_task.conf font_mix.conf device-font-engine.conf self-mount.conf; do
             printf '\n[config:%s]\n' "${'$'}name" >> "${'$'}OUT"
             if [ -f "${'$'}CFG/${'$'}name" ]; then
                 head -c 16384 "${'$'}CFG/${'$'}name" >> "${'$'}OUT"
